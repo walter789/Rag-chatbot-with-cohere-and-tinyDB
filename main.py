@@ -1,242 +1,271 @@
-from qdrant_client import QdrantClient,models
+"""
+main.py
+Entry point for RAG Chatbot with Conversation Memory.
+
+This is the main application file. Run this to start the interactive chatbot:
+    python main.py
+
+The chatbot will:
+1. Validate configuration (check API keys exist)
+2. Set up vector database (first run only)
+3. Initialize RAG pipeline with memory
+4. Enter interactive mode for Q&A
+"""
+
+import sys
+import logging
+
 from data import documents
-from dotenv import load_dotenv
-import os
-import cohere
-from groq import Groq
-from tinydb import TinyDB, Query
-import uuid
-from datetime import datetime
+from src.config import validate_config
+from src.retrieval import setup_vector_database
+from src.rag_pipeline import RAGPipeline
+
+# ============================================
+# LOGGING SETUP
+# ============================================
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(levelname)s] %(asctime)s - %(name)s - %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+    ]
+)
+
+logger = logging.getLogger(__name__)
 
 
-#============================
-# INITIALIZATION
-#============================
-
-load_dotenv()
-
-
-# Initialize API clients
-
-co = cohere.ClientV2(api_key=os.getenv("COHERE_API_KEY"))
-groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-
-# Initialize Qdrant
-
-qdrant_url = os.getenv("QDRANT_URL")
-qdrant_api_key = os.getenv("QDRANT_API_KEY")
-client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key, cloud_inference=True)
-
-# Initialize DB (creates 'conversations.json')
-db = TinyDB('conversations.json')
-
-COLLECTION_NAME = "my_books"
-
-
-
-#===========================
-# SETUP: Vector Database
-#===========================
-
-
-def setup_vector_database():
-    """One-time setup: create collection and upload documents"""
-    try:
-        client.delete_collection(collection_name=COLLECTION_NAME)
-        print(f"✓ Deleted existing collection '{COLLECTION_NAME}'")
-    except:
-        pass
-
-    # Create Collection
-    client.create_collection(collection_name=COLLECTION_NAME, 
-                             vectors_config=models.VectorParams(size=1024, distance=models.Distance.COSINE))
-    print("✓ Created collection with vector size 1024")
-
-    
-    # Embed all documents
-    print("📚 Embedding documents...")
-    embeddings = get_cohere_embeddings(
-        [doc["description"] for doc in documents],
-        input_type="search_document"
-    )
-
-    # Upload to Qdrant
-    client.upload_points(
-        collection_name=COLLECTION_NAME,
-        points=[
-            models.PointStruct(
-                id=idx,
-                vector=embeddings[idx],
-                payload=doc
-            )
-            for idx, doc in enumerate(documents)
-        ],
-    )
-    print(f"✓ Uploaded {len(documents)} documents\n")
-
-
-
-# ==========================
+# ============================================
 # HELPER FUNCTIONS
-# ==========================
+# ============================================
 
-
-def get_cohere_embeddings(texts, model="embed-english-v3.0", input_type="search_document"):
-    """Convert text to Cohere embeddings"""
-    response = co.embed(
-        texts=texts,
-        model=model,
-        input_type=input_type
-    )
-    return response.embeddings.float_
-
-
-
-def search_documents(query, limit=3):
-    """Search for relevant documents"""
-    query_embedding = get_cohere_embeddings([query], input_type="search_query")[0]
-    
-    hits = client.query_points(
-        collection_name=COLLECTION_NAME,
-        query=query_embedding,
-        limit=limit,
-    )
-    
-    return hits.points
-
-def format_documents(hits):
-    """Format retrieved documents for LLM context"""
-    return "\n".join([
-        f"- {hit.payload['name']} ({hit.payload['year']}): {hit.payload['description']}"
-        for hit in hits
-    ])
-
-def get_conversation_context():
-    """Get past conversations as formatted text for LLM context"""
-    all_turns = db.all()
-    
-    if not all_turns:
-        return "No previous conversations."
-    
-    # Format conversations for readability
-    context = "Past conversations with user and assistant:\n\n"
-    for turn in all_turns:
-        context += f"Q: {turn['question']}\n"
-        context += f"A: {turn['answer']}\n\n"
-    
-    return context
-
-
-def generate_answer(user_question, retrieved_docs, conversation_context):
-    """Generate answer using Groq LLM"""
-    response = groq_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        temperature=0.7,
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a helpful book expert. Answer questions using ONLY the provided books. If the books don't contain the answer, say so honestly."
-            },
-            {
-                "role": "user",
-                "content": f"""Books in our database:
-{retrieved_docs}
- 
-Previous conversations for context:
-{conversation_context}
- 
-User question: {user_question}
- 
-Please answer based ONLY on the books provided. You can reference previous conversations if relevant."""
-            }
-        ],
-        max_tokens=500,
-    )
-    
-    return response.choices[0].message.content
-
-def save_conversation(question, answer):
-    """Save conversation turn to database"""
-    turn = {
-        'id': str(uuid.uuid4()),
-        'question': question,
-        'answer': answer,
-        'timestamp': datetime.now().isoformat()
-    }
-    db.insert(turn)
-    return turn
- 
-def display_search_results(hits):
-    """Display retrieved books with scores"""
-    print("\n📖 Retrieved books:")
-    for hit in hits:
-        print(f"   - {hit.payload['name']} (score: {hit.score:.3f})")
- 
-
-
-
-
-
-# ==============================================================
-# MAIN EXECUTION
-# ==============================================================
-
-
-if __name__ == "__main__":
+def display_welcome():
+    """Display welcome message and system info."""
     print("=" * 60)
     print("📚 BOOK EXPERT RAG CHATBOT WITH MEMORY")
     print("=" * 60)
+    print("Powered by:")
+    print("  • Cohere for embeddings (semantic search)")
+    print("  • Qdrant for vector database")
+    print("  • Groq for fast LLM inference")
+    print("  • TinyDB for conversation memory")
+    print("\n" + "=" * 60)
+
+
+def display_commands():
+    """Display available commands."""
+    print("\n📖 COMMANDS:")
+    print("  quit, exit, q     - Exit the chatbot")
+    print("  memory stats      - Show conversation statistics")
+    print("  clear memory      - Clear conversation history")
+    print("  search [keyword]  - Search past conversations")
+    print("  help              - Show this help message")
+    print("=" * 60 + "\n")
+
+
+def handle_memory_stats(rag: RAGPipeline) -> None:
+    """Handle 'memory stats' command."""
+    stats = rag.get_memory_stats()
     
-    # One-time setup
-    setup_vector_database()
+    if "error" in stats:
+        print(f"❌ {stats['error']}\n")
+    else:
+        print(f"\n📊 Memory Statistics:")
+        print(f"   Total conversations: {stats['total_turns']}")
+        print(f"   First conversation: {stats['first_turn']}")
+        print(f"   Last conversation: {stats['last_turn']}")
+        print(f"   Database file: {stats['memory_file']}\n")
+
+
+def handle_clear_memory(rag: RAGPipeline) -> None:
+    """Handle 'clear memory' command with confirmation."""
+    try:
+        confirm = input(
+            "⚠️  Are you sure? This will delete all conversation history. (yes/no): "
+        ).strip().lower()
+        
+        if confirm == 'yes':
+            rag.clear_memory()
+        else:
+            print("Cancelled.\n")
+    except Exception as e:
+        print(f"❌ Error: {str(e)}\n")
+        logger.error(f"Error clearing memory: {str(e)}")
+
+
+def handle_search_memory(rag: RAGPipeline, keyword: str) -> None:
+    """Handle 'search [keyword]' command."""
+    if not keyword:
+        print("Please provide a search term.\n")
+        return
     
-    # Interactive loop
-    print("Type 'quit' to exit\n")
+    try:
+        results = rag.search_memory(keyword)
+        
+        if results:
+            print(f"\n🔎 Found {len(results)} conversation(s) with '{keyword}':\n")
+            for i, turn in enumerate(results, 1):
+                print(f"{i}. Q: {turn['question']}")
+                answer_preview = (
+                    turn['answer'][:100] + "..." 
+                    if len(turn['answer']) > 100 
+                    else turn['answer']
+                )
+                print(f"   A: {answer_preview}\n")
+        else:
+            print(f"No conversations found with '{keyword}'\n")
+            logger.info(f"No results for search: {keyword}")
+    except Exception as e:
+        print(f"❌ Error: {str(e)}\n")
+        logger.error(f"Error searching memory: {str(e)}")
+
+
+# ============================================
+# MAIN APPLICATION
+# ============================================
+
+def main():
+    """Main application loop - interactive chatbot."""
+    
+    # Display welcome message
+    display_welcome()
+    logger.info("=" * 60)
+    logger.info("RAG Chatbot started")
+    logger.info("=" * 60)
+    
+    # Validate configuration
+    logger.info("Validating configuration...")
+    if not validate_config():
+        logger.error("Configuration validation failed")
+        print("\n❌ Configuration validation failed")
+        print("Please check your .env file and ensure all API keys are present.")
+        print("\nTo fix this:")
+        print("1. Copy .env.example to .env")
+        print("2. Fill in your API keys:")
+        print("   - COHERE_API_KEY from https://dashboard.cohere.com/")
+        print("   - GROQ_API_KEY from https://console.groq.com/")
+        print("   - QDRANT_URL and QDRANT_API_KEY from https://cloud.qdrant.io/")
+        sys.exit(1)
+    
+    print("✓ Configuration validated\n")
+    logger.info("Configuration validated")
+    
+    # One-time setup: create vector database
+    try:
+        logger.info("Setting up vector database...")
+        print("Setting up vector database...")
+        setup_vector_database(documents)
+        print()
+        logger.info("Vector database setup complete")
+    except Exception as e:
+        logger.error(f"Setup failed: {str(e)}")
+        print(f"\n❌ Setup failed: {e}")
+        print("\nPlease check:")
+        print("1. Your .env file has correct API keys")
+        print("2. You have internet connection")
+        print("3. API services are accessible")
+        sys.exit(1)
+    
+    # Initialize RAG pipeline with memory
+    try:
+        logger.info("Initializing RAG pipeline...")
+        rag = RAGPipeline(
+            memory_db_path="conversations.json",
+            use_memory=True  # Enable conversation memory
+        )
+        logger.info("RAG pipeline initialized")
+    except Exception as e:
+        logger.error(f"Pipeline initialization failed: {str(e)}")
+        print(f"\n❌ Failed to initialize pipeline: {e}")
+        print("Please check your configuration and try again.")
+        sys.exit(1)
+    
+    # Interactive chatbot loop
+    print("=" * 60)
+    print("Ask questions about books! Your conversations are saved.")
+    print("Type 'help' for commands.\n")
+    
+    display_commands()
+    
+    logger.info("Entering interactive mode")
     
     while True:
-        # Get user input
-        user_input = input("📖 You: ").strip()
-        
-        # Handle exit
-        if user_input.lower() in ['quit', 'exit', 'q']:
-            print("\n👋 Goodbye!")
-            break
-        
-        # Skip empty input
-        if not user_input:
-            print("Please enter a question.\n")
-            continue
-        
         try:
-            # STEP 1: Search for relevant documents
-            print("\n⏳ Processing...")
-            print("   Searching for relevant books...")
-            hits = search_documents(user_input, limit=3)
+            # Get user input
+            user_input = input("📖 You: ").strip()
             
-            if not hits:
-                print("   No relevant books found. Try a different question.\n")
+            # Handle empty input
+            if not user_input:
+                print("Please enter a question.\n")
                 continue
             
-            display_search_results(hits)
+            # Handle exit commands
+            if user_input.lower() in ['quit', 'exit', 'q']:
+                print("\n👋 Goodbye! Your conversations have been saved.")
+                logger.info("User exited chatbot normally")
+                break
             
-            # STEP 2: Format retrieved documents
-            print("   Formatting documents...")
-            retrieved_docs = format_documents(hits)
+            # Handle help command
+            if user_input.lower() == 'help':
+                display_commands()
+                continue
             
-            # STEP 3: Get conversation context
-            conversation_context = get_conversation_context()
+            # Handle memory commands
+            if user_input.lower() == 'memory stats':
+                handle_memory_stats(rag)
+                continue
             
-            # STEP 4: Generate answer with LLM
-            print("   Generating answer with Groq LLM...\n")
-            answer = generate_answer(user_input, retrieved_docs, conversation_context)
+            if user_input.lower() == 'clear memory':
+                handle_clear_memory(rag)
+                continue
             
-            # STEP 5: Save to database
-            save_conversation(user_input, answer)
+            if user_input.lower().startswith('search '):
+                keyword = user_input[7:].strip()
+                handle_search_memory(rag, keyword)
+                continue
             
-            # Display answer
-            print(f"🤖 Assistant: {answer}\n")
-            
+            # Run RAG pipeline for regular questions
+            try:
+                logger.info(f"Processing question: {user_input[:50]}...")
+                result = rag.process(user_input, search_limit=3)
+                
+                # Display answer
+                print(f"🤖 Assistant: {result['answer']}\n")
+                logger.info("Answer generated successfully")
+                
+            except ValueError as e:
+                print(f"❌ Input error: {e}\n")
+                logger.warning(f"Input validation error: {e}")
+            except Exception as e:
+                print(f"❌ Error: {e}")
+                print("Please try again.\n")
+                logger.error(f"Processing error: {e}")
+        
+        except KeyboardInterrupt:
+            # Handle Ctrl+C gracefully
+            print("\n\n👋 Goodbye!")
+            logger.info("User interrupted chatbot with Ctrl+C")
+            break
         except Exception as e:
-            print(f"❌ Error: {str(e)}\n")
+            # Catch any unexpected errors
+            print(f"❌ Unexpected error: {e}\n")
+            logger.error(f"Unexpected error in main loop: {e}")
             continue
+
+
+# ============================================
+# ENTRY POINT
+# ============================================
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n\n👋 Goodbye!")
+        logger.info("Application terminated by user")
+        sys.exit(0)
+    except Exception as e:
+        logger.critical(f"Critical error: {str(e)}")
+        print(f"\n❌ Critical error: {e}")
+        print("Please report this issue with the error message above.")
+        sys.exit(1)

@@ -1,5 +1,4 @@
 """
-src/retrieval.py
 Handles vector database operations using Qdrant.
 Stores and searches document embeddings.
 

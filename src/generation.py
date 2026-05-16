@@ -1,5 +1,4 @@
 """
-src/generation.py
 Handles LLM text generation using Groq API.
 
 This module:

@@ -1,13 +1,7 @@
 """
-src/config.py
 Central configuration management for RAG chatbot.
 Handles environment variables, API client initialization, and constants.
 
-This module ensures:
-- No API keys hardcoded anywhere
-- Single source of truth for configuration
-- Easy to swap models/parameters
-- Secure error messages (no key leakage)
 """
 
 import os
@@ -20,9 +14,9 @@ from qdrant_client import QdrantClient
 load_dotenv()
 
 
-# ============================================
-# API CLIENT INITIALIZATION (with error handling)
-# ============================================
+# ===================
+# API CLIENT INITIALIZATION
+# ===================
 
 def get_cohere_client() -> cohere.ClientV2:
     """
@@ -88,36 +82,54 @@ def get_qdrant_client() -> QdrantClient:
     )
 
 
-# ============================================
+# ===================
 # CONFIGURATION CONSTANTS
-# ============================================
+# ===================
 
 # Vector Database Configuration
 COLLECTION_NAME = "my_books"
-VECTOR_DIMENSION = 1024  # Cohere embed-english-v3.0 produces 1024-dim vectors
-SIMILARITY_METRIC = "cosine"  # Distance metric for vector comparison
+
+# Cohere embed-english-v3.0 produces 1024-dim vectors
+VECTOR_DIMENSION = 1024
+
+# Distance metric for vector comparison
+SIMILARITY_METRIC = "cosine"
 
 # Embedding Model Configuration
 EMBEDDING_MODEL = "embed-english-v3.0"
-EMBEDDING_BATCH_SIZE = 100  # Process embeddings in batches for efficiency
+
+# Process embeddings in batches for efficiency
+EMBEDDING_BATCH_SIZE = 100
 
 # LLM Configuration
 LLM_MODEL = "llama-3.3-70b-versatile"
-LLM_TEMPERATURE = 0.7  # Balanced between deterministic and creative
-LLM_MAX_TOKENS = 500   # Maximum response length
+
+# Balanced between deterministic and creative
+LLM_TEMPERATURE = 0.7
+
+# Maximum response length
+LLM_MAX_TOKENS = 500
 
 # Search Configuration
-SEARCH_LIMIT = 3  # Number of documents to retrieve by default
-MIN_SIMILARITY_SCORE = 0.3  # Minimum score to consider a result relevant
+# Number of documents to retrieve by default
+SEARCH_LIMIT = 3  
+
+# Minimum score to consider a result relevant
+MIN_SIMILARITY_SCORE = 0.1 # 0.3
 
 # Memory Configuration
 MEMORY_DB_PATH = "conversations.json"
-MEMORY_RECENT_LIMIT = 5  # Number of recent conversations to include as context
-MEMORY_MAX_TURNS = 1000  # Maximum conversations to store before archiving
 
-# ============================================
+# Number of recent conversations to include as context
+MEMORY_RECENT_LIMIT = 5
+
+# Maximum conversations to store before archiving
+MEMORY_MAX_TURNS = 1000 
+
+
+# ==================
 # SYSTEM PROMPTS
-# ============================================
+# ==================
 
 SYSTEM_PROMPT = """You are a helpful book expert assistant.
 
@@ -130,9 +142,10 @@ Your responsibilities:
 
 Important: Do NOT make up information. Only use what's in the provided books."""
 
-# ============================================
+
+# ===================
 # ERROR MESSAGES
-# ============================================
+# ===================
 
 ERROR_MESSAGES = {
     "api_key_missing": "❌ API key not found. Check your .env file.",
@@ -146,16 +159,18 @@ ERROR_MESSAGES = {
     "embedding_error": "Error generating embeddings. Please try again.",
 }
 
-# ============================================
+# ===================
 # LOGGING CONFIGURATION
-# ============================================
+# ===================
 
 LOG_FORMAT = "[%(levelname)s] %(asctime)s - %(name)s - %(message)s"
-LOG_LEVEL = "INFO"  # Options: DEBUG, INFO, WARNING, ERROR, CRITICAL
 
-# ============================================
+# Options: DEBUG, INFO, WARNING, ERROR, CRITICAL
+LOG_LEVEL = "INFO"  
+
+# ==================
 # VALIDATION
-# ============================================
+# ==================
 
 def validate_config() -> bool:
     """

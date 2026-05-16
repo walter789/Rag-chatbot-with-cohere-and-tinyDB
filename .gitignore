@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .env
 conversations.json
+check_cols.py
+BooksDataset.csv

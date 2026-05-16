@@ -1,9 +1,5 @@
 """
-main.py
-Entry point for RAG Chatbot with Conversation Memory.
-
-This is the main application file. Run this to start the interactive chatbot:
-    python main.py
+RAG Chatbot with Conversation Memory.
 
 The chatbot will:
 1. Validate configuration (check API keys exist)
@@ -20,9 +16,9 @@ from src.config import validate_config
 from src.retrieval import setup_vector_database
 from src.rag_pipeline import RAGPipeline
 
-# ============================================
+# ====================
 # LOGGING SETUP
-# ============================================
+# ====================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,12 +31,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ============================================
+# ================
 # HELPER FUNCTIONS
-# ============================================
+# ================
 
 def display_welcome():
-    """Display welcome message and system info."""
+    """welcome message and system info."""
     print("=" * 60)
     print("📚 BOOK EXPERT RAG CHATBOT WITH MEMORY")
     print("=" * 60)
@@ -120,18 +116,18 @@ def handle_search_memory(rag: RAGPipeline, keyword: str) -> None:
         logger.error(f"Error searching memory: {str(e)}")
 
 
-# ============================================
+# ====================
 # MAIN APPLICATION
-# ============================================
+# ====================
 
 def main():
     """Main application loop - interactive chatbot."""
     
     # Display welcome message
     display_welcome()
-    logger.info("=" * 60)
+    logger.info("=" * 30)
     logger.info("RAG Chatbot started")
-    logger.info("=" * 60)
+    logger.info("=" * 30)
     
     # Validate configuration
     logger.info("Validating configuration...")
@@ -253,9 +249,9 @@ def main():
             continue
 
 
-# ============================================
+# ================
 # ENTRY POINT
-# ============================================
+# ================
 
 if __name__ == "__main__":
     try:

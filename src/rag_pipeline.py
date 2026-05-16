@@ -1,5 +1,4 @@
 """
-src/rag_pipeline.py
 Orchestrates the complete RAG pipeline: retrieval + augmentation + generation.
 
 This module combines all components into a cohesive RAG system:

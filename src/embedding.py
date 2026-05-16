@@ -134,7 +134,8 @@ def embed_query(query: str) -> List[float]:
         logger.info(f"Embedding query: {query[:50]}...")
         embeddings = get_cohere_embeddings([query], input_type="search_query")
         
-        return embeddings[0]  # Extract first (and only) embedding
+        # Extract first (and only) embedding
+        return embeddings[0] 
         
     except ValueError as e:
         logger.error(f"Query embedding validation error: {str(e)}")

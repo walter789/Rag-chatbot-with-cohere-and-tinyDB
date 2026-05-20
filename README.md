@@ -91,7 +91,7 @@ FastAPI Server — api.py  (port 8000)
 | **Evaluation (batch)** | RAGAS + LangChain wrappers | Industry-standard faithfulness + answer relevancy |
 | **Backend** | FastAPI + Uvicorn | REST API with SSE streaming |
 | **Frontend** | React 18 + Babel CDN | No-build browser UI |
-| **Data** | Kaggle BooksDataset.csv | Source corpus (90 books after filtering) |
+| **Data** | [Kaggle BooksDataset](https://www.kaggle.com/datasets/elvinrustam/books-dataset?resource=download) | Source corpus (90 books after filtering) |
 | **Extended data** | Open Library API (`scripts/fetch_books.py`) | Optional 400-600 book dataset across 12 subjects |
 
 ---
@@ -489,7 +489,9 @@ All constants live in `src/config.py`:
 
 `data_loader.py` applies strict filtering — any book missing **Title**, **Authors**, **Description**, or **Publish Date** is skipped entirely. This ensures only fully-described books are embedded.
 
-From the original Kaggle dataset of 204 entries, **90 books pass the filter** (114 skipped due to null fields).
+Dataset source: [Books Dataset by Elvin Rustam on Kaggle](https://www.kaggle.com/datasets/elvinrustam/books-dataset?resource=download)
+
+From the original dataset of 204 entries, **90 books pass the filter** (114 skipped due to null fields).
 
 For a larger corpus, run `scripts/fetch_books.py` to fetch 400–600 books from Open Library across 12 subjects (science fiction, biography, history, technology, philosophy, psychology, economics, science, mystery, thriller, fantasy, historical fiction). No API key required.
 

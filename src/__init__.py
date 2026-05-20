@@ -1,5 +1,4 @@
 """
-src package
 
 RAG Chatbot core modules for production-ready Retrieval-Augmented Generation.
 
@@ -11,13 +10,6 @@ Modules:
     memory: Conversation history management with TinyDB
     rag_pipeline: Complete RAG orchestration
 
-Example:
-    >>> from src.rag_pipeline import RAGPipeline
-    >>> rag = RAGPipeline(use_memory=True)
-    >>> result = rag.process("What is AI?")
-    >>> print(result['answer'])
-
-Version: 1.0.0
 """
 
 __version__ = "1.0.0"

@@ -1,5 +1,4 @@
 """
-src/evaluation.py
 Lightweight RAG evaluation metrics — no RAGAS or heavy ML dependencies.
 
 Three metrics:

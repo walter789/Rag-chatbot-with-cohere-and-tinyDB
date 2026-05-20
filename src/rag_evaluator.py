@@ -1,8 +1,7 @@
 """
-src/rag_evaluator.py
 RAGAS-based batch evaluation for the RAG pipeline.
 
-Uses RAGAS (industry-standard RAG evaluation framework) with:
+Uses RAGAS with:
   - LLM judge:   Groq llama-3.3-70b via LangChain wrapper
   - Embeddings:  Cohere embed-multilingual-v3.0 via LangChain wrapper
   - Metrics:     Faithfulness, AnswerRelevancy

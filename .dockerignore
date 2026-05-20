@@ -10,7 +10,7 @@ __pycache__/
 venv/
 env/
 
-# Secrets — NEVER bake .env into the image
+
 .env
 .env.*
 
@@ -32,3 +32,6 @@ conversations.json
 
 # Large files not needed in image
 *.ipynb
+
+
+check_cols.py

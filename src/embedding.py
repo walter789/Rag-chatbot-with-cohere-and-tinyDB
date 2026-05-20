@@ -1,5 +1,4 @@
 """
-src/embedding.py
 Handles text-to-vector embedding generation using Cohere API.
 
 This module converts text into 1024-dimensional embeddings for semantic search.

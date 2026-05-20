@@ -1,5 +1,4 @@
 """
-api.py - FastAPI Server for RAG Chatbot
 
 Provides REST API endpoints:
 - POST /api/chat - Single question with full response
@@ -10,8 +9,7 @@ Provides REST API endpoints:
 - GET /api/books - Browse all indexed books
 - GET /api/system/status - Health check and system metrics
 
-CORS enabled for frontend integration.
-Production-ready error handling and validation.
+CORS enabled for frontend integration with error handling and validation.
 """
 
 import asyncio

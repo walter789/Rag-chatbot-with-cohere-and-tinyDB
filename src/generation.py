@@ -17,6 +17,7 @@ from src.config import (
     LLM_MAX_TOKENS,
     SYSTEM_PROMPT
 )
+from src.language import get_language_name
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,8 @@ def format_documents(hits: List) -> str:
 def generate_answer(
     user_question: str,
     retrieved_docs: str,
-    conversation_context: Optional[str] = None
+    conversation_context: Optional[str] = None,
+    language: str = "en"
 ) -> str:
     """
     Generate an answer using Groq LLM with context.
@@ -108,8 +110,17 @@ def generate_answer(
         if not retrieved_docs or not retrieved_docs.strip():
             raise ValueError("retrieved_docs cannot be empty")
         
-        logger.info(f"Generating answer for: '{user_question[:50]}...'")
-        
+        logger.info(f"Generating answer for: '{user_question[:50]}...' [lang={language}]")
+
+        # Build language instruction for non-English queries
+        language_instruction = ""
+        if language and language != "en":
+            lang_name = get_language_name(language)
+            language_instruction = (
+                f"\n\nIMPORTANT: The user asked in {lang_name}. "
+                f"Respond in {lang_name}. Do NOT respond in English."
+            )
+
         # Get Groq client
         groq_client = get_groq_client()
         
@@ -143,7 +154,7 @@ If the books don't contain information to fully answer the question, be honest a
             messages=[
                 {
                     "role": "system",
-                    "content": SYSTEM_PROMPT
+                    "content": SYSTEM_PROMPT + language_instruction
                 },
                 {
                     "role": "user",

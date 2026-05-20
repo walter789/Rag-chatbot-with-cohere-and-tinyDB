@@ -14,10 +14,12 @@ CORS enabled for frontend integration.
 Production-ready error handling and validation.
 """
 
+import asyncio
 import json
 import logging
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
@@ -29,6 +31,8 @@ from data import documents
 from src.config import validate_config
 from src.retrieval import setup_vector_database
 from src.rag_pipeline import RAGPipeline
+from src.language import detect_language
+from src.evaluation import evaluate_response
 
 # ====================
 # LOGGING SETUP
@@ -51,6 +55,9 @@ logger = logging.getLogger(__name__)
 # RAG Pipeline instance (initialized on startup)
 rag_pipeline: Optional[RAGPipeline] = None
 vector_db_ready: bool = False
+
+# RAGAS batch evaluation state (single-instance; fine for portfolio/dev use)
+ragas_eval_state: dict = {"status": "idle", "result": None, "error": None, "started_at": None}
 
 # ====================
 # PYDANTIC MODELS
@@ -299,16 +306,20 @@ async def _stream_groq_response(question: str, search_limit: int = 3):
         
         logger.info(f"Retrieving documents for: {question[:50]}...")
         hits = search_documents(question, limit=search_limit)
-        
+
         if not hits:
             yield '{"error": "No relevant books found"}'
             return
-        
+
         # Step 2: Format documents
         retrieved_docs = format_documents(hits)
         retrieved_books = [hit.payload['name'] for hit in hits]
         search_scores = [hit.score for hit in hits]
-        
+
+        # Detect query language for multilingual response
+        detected_language = detect_language(question)
+        logger.info(f"Detected language: {detected_language}")
+
         # Build metadata response with full source info
         sources = []
         for hit in hits:
@@ -319,31 +330,39 @@ async def _stream_groq_response(question: str, search_limit: int = 3):
                 "similarity_score": float(hit.score),
                 "description": hit.payload.get('description', ''),
             })
-        metadata = {"question": question, "sources": sources}
+        metadata = {"question": question, "sources": sources, "detected_language": detected_language}
         yield f'data: {json.dumps({"type": "metadata", "data": metadata})}\n\n'
-        
+
         # Step 3: Get conversation context
         conversation_context = None
         if pipeline.memory:
             recent_turns = pipeline.memory.get_recent_turns(limit=5)
             conversation_context = pipeline.memory.format_for_context(recent_turns)
-        
-        # Step 4: Stream answer generation
+
+        # Step 4: Generate answer (with detected language for multilingual response)
         logger.info("Generating answer with streaming...")
-        
-        # For now, generate full answer and stream in chunks
-        # (Production: use Groq's streaming API directly)
-        answer = generate_answer(question, retrieved_docs, conversation_context)
-        
-        # Save to memory
+        answer = generate_answer(question, retrieved_docs, conversation_context, language=detected_language)
+
+        # Step 5: Evaluate response quality (non-fatal — errors won't break the stream)
+        eval_metrics = None
+        try:
+            eval_metrics = evaluate_response(question, answer, hits, retrieved_docs)
+        except Exception as eval_err:
+            logger.warning(f"Evaluation failed (non-fatal): {eval_err}")
+
+        # Save to memory with eval data
         if pipeline.memory:
-            pipeline.memory.save_turn(question, answer)
-        
+            pipeline.memory.save_turn(question, answer, eval_metrics=eval_metrics)
+
         # Stream answer in chunks
         chunk_size = 50
         for i in range(0, len(answer), chunk_size):
             chunk = answer[i:i + chunk_size]
             yield f'data: {json.dumps({"type": "token", "data": chunk})}\n\n'
+
+        # Send eval metrics before complete
+        if eval_metrics:
+            yield f'data: {json.dumps({"type": "eval", "data": eval_metrics})}\n\n'
 
         yield f'data: {json.dumps({"type": "complete"})}\n\n'
         logger.info("Streaming complete")
@@ -666,6 +685,147 @@ async def general_exception_handler(request, exc):
         "status_code": 500,
         "detail": "Internal server error"
     }
+
+
+# ====================
+# RAGAS BATCH EVAL
+# ====================
+
+async def _run_ragas_background(limit: int) -> None:
+    """Background task: retrieve recent conversations, re-fetch contexts, run RAGAS."""
+    global ragas_eval_state
+    try:
+        pipeline = _ensure_pipeline()
+        from src.retrieval import search_documents
+        from src.rag_evaluator import run_ragas_evaluation
+
+        turns = pipeline.memory.get_recent_turns(limit=limit)
+        if not turns:
+            ragas_eval_state.update({"status": "idle", "error": "No conversations to evaluate.", "result": None})
+            return
+
+        questions, answers, contexts_list = [], [], []
+        for turn in turns:
+            hits = search_documents(turn["question"], limit=3)
+            contexts = [h.payload.get("description", "") for h in hits if h.payload.get("description")]
+            if contexts:
+                questions.append(turn["question"])
+                answers.append(turn["answer"])
+                contexts_list.append(contexts)
+
+        if not questions:
+            ragas_eval_state.update({"status": "idle", "error": "Could not retrieve contexts for any turn.", "result": None})
+            return
+
+        logger.info(f"Running RAGAS on {len(questions)} samples…")
+        result = await asyncio.to_thread(run_ragas_evaluation, questions, answers, contexts_list)
+        ragas_eval_state.update({"status": "done", "result": result, "error": None})
+        logger.info("RAGAS evaluation complete")
+
+    except Exception as e:
+        logger.error(f"RAGAS background task failed: {e}")
+        ragas_eval_state.update({"status": "error", "error": str(e), "result": None})
+
+
+class RagasEvalRequest(BaseModel):
+    limit: int = Field(default=10, ge=1, le=50, description="Number of recent conversation turns to evaluate")
+
+
+@app.post("/api/eval/batch", tags=["Evaluation"])
+async def start_ragas_eval(request: RagasEvalRequest, background_tasks: BackgroundTasks):
+    """
+    Start a RAGAS batch evaluation on the last N conversation turns.
+
+    Runs asynchronously — poll GET /api/eval/status for progress and results.
+    RAGAS makes multiple LLM calls per sample; expect 30-120 seconds for 10 turns.
+    """
+    global ragas_eval_state
+    if ragas_eval_state["status"] == "running":
+        raise HTTPException(status_code=409, detail="Evaluation already running. Check /api/eval/status.")
+
+    ragas_eval_state = {
+        "status": "running",
+        "result": None,
+        "error": None,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    background_tasks.add_task(_run_ragas_background, request.limit)
+    return {"status": "started", "message": f"RAGAS evaluation started for last {request.limit} turns."}
+
+
+@app.get("/api/eval/status", tags=["Evaluation"])
+async def get_ragas_eval_status():
+    """
+    Get the status and results of the most recent RAGAS batch evaluation.
+
+    status values: "idle" | "running" | "done" | "error"
+    result (when done): {avg_faithfulness, avg_answer_relevancy, num_samples, scores[]}
+    """
+    return ragas_eval_state
+
+
+# ====================
+# EVAL ENDPOINT
+# ====================
+
+class EvalStats(BaseModel):
+    """Aggregate RAG evaluation statistics from recent conversations."""
+    total_evaluated: int
+    avg_context_relevance: Optional[float] = None
+    avg_answer_relevance: Optional[float] = None
+    faithfulness_breakdown: dict = Field(default_factory=dict)
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "total_evaluated": 15,
+                "avg_context_relevance": 0.72,
+                "avg_answer_relevance": 0.84,
+                "faithfulness_breakdown": {"faithful": 12, "partial": 2, "unfaithful": 1, "unknown": 0}
+            }
+        }
+    )
+
+
+@app.get("/api/eval/history", response_model=EvalStats, tags=["Evaluation"])
+async def get_eval_history(limit: Optional[int] = Query(default=20, ge=1, le=100)):
+    """
+    Get aggregate RAG evaluation statistics from recent conversations.
+
+    Only includes turns that have been evaluated (turns without eval data are skipped).
+    """
+    try:
+        pipeline = _ensure_pipeline()
+        if not pipeline.memory:
+            raise HTTPException(status_code=400, detail="Memory is disabled")
+
+        turns = pipeline.memory.get_recent_turns(limit=limit)
+        evaluated = [t for t in turns if 'eval' in t]
+
+        if not evaluated:
+            return EvalStats(total_evaluated=0, faithfulness_breakdown={})
+
+        ctx_scores = [t['eval']['context_relevance'] for t in evaluated
+                      if t['eval'].get('context_relevance') is not None]
+        ans_scores = [t['eval']['answer_relevance'] for t in evaluated
+                      if t['eval'].get('answer_relevance') is not None]
+
+        faith_counts: dict = {"faithful": 0, "partial": 0, "unfaithful": 0, "unknown": 0}
+        for t in evaluated:
+            label = t['eval'].get('faithfulness', 'unknown')
+            faith_counts[label] = faith_counts.get(label, 0) + 1
+
+        return EvalStats(
+            total_evaluated=len(evaluated),
+            avg_context_relevance=round(sum(ctx_scores) / len(ctx_scores), 4) if ctx_scores else None,
+            avg_answer_relevance=round(sum(ans_scores) / len(ans_scores), 4) if ans_scores else None,
+            faithfulness_breakdown=faith_counts,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Eval history error: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # Serve CSS/JSX/static assets from rag_frontend/ — must be mounted AFTER all API routes

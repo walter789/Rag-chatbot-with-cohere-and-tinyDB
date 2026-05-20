@@ -1,6 +1,13 @@
 cohere==6.1.0
 data==0.4
 groq==1.2.0
+langdetect==1.0.9
 python-dotenv==1.2.2
 qdrant_client==1.18.0
 tinydb==4.8.2
+
+# RAG evaluation
+ragas>=0.2.0
+langchain>=0.3.0
+langchain-groq>=0.2.0
+langchain-cohere>=0.3.0

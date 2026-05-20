@@ -124,11 +124,63 @@ function SourcesPanel({ message, onOpenBook }) {
         <span className="sources-foot-v">k=3</span>
         <span className="sources-foot-sep">·</span>
         <span className="sources-foot-k">model · </span>
-        <span className="sources-foot-v">embed-english-v3.0</span>
+        <span className="sources-foot-v">embed-multilingual-v3.0</span>
         <span className="sources-foot-sep">·</span>
         <span className="sources-foot-k">metric · </span>
         <span className="sources-foot-v">cosine</span>
       </div>
+    </div>
+  );
+}
+
+// Shows a language code pill (FR, DE, ES…) when the query was non-English.
+function LanguageBadge({ code }) {
+  if (!code || code === 'en') return null;
+  const labels = {
+    fr: 'FR', de: 'DE', es: 'ES', it: 'IT', pt: 'PT',
+    nl: 'NL', pl: 'PL', ru: 'RU', ja: 'JA', ko: 'KO',
+    ar: 'AR', tr: 'TR', sv: 'SV', da: 'DA', fi: 'FI',
+    no: 'NO', cs: 'CS', ro: 'RO', hu: 'HU',
+  };
+  const label = labels[code] || code.slice(0, 2).toUpperCase();
+  return (
+    <span style={{
+      display: 'inline-block', fontSize: '10px', fontWeight: 600,
+      padding: '1px 6px', borderRadius: '4px', marginLeft: '6px',
+      background: 'oklch(0.88 0.07 250)', color: 'oklch(0.35 0.10 250)',
+      letterSpacing: '0.04em', verticalAlign: 'middle',
+    }}>
+      {label}
+    </span>
+  );
+}
+
+// Shows compact eval metrics below a completed assistant message.
+function EvalBadge({ metrics }) {
+  if (!metrics) return null;
+  const pct = (v) => (v != null ? `${Math.round(v * 100)}%` : '—');
+  const faithColors = {
+    faithful:   'oklch(0.50 0.12 145)',
+    partial:    'oklch(0.52 0.12 70)',
+    unfaithful: 'oklch(0.50 0.12 25)',
+  };
+  const faithColor = faithColors[metrics.faithfulness] || 'oklch(0.55 0.04 70)';
+  return (
+    <div style={{
+      display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center',
+      marginTop: '6px', fontSize: '11px', color: 'oklch(0.55 0.04 70)',
+    }}>
+      <span title="Context Relevance — avg Qdrant similarity score">
+        ctx {pct(metrics.context_relevance)}
+      </span>
+      <span style={{ opacity: 0.4 }}>·</span>
+      <span title="Answer Relevance — cosine similarity between question and answer">
+        ans {pct(metrics.answer_relevance)}
+      </span>
+      <span style={{ opacity: 0.4 }}>·</span>
+      <span style={{ color: faithColor }} title="Faithfulness — LLM judge">
+        {metrics.faithfulness || '—'}
+      </span>
     </div>
   );
 }
@@ -185,6 +237,9 @@ function Message({ msg, selected, onSelect, onOpenBook }) {
       <div className="msg-body">
         <div className="msg-meta">
           <span className="msg-role">Athenaeum</span>
+          {msg.detectedLanguage && msg.detectedLanguage !== 'en' && (
+            <LanguageBadge code={msg.detectedLanguage} />
+          )}
           <span className="msg-dot">·</span>
           <span className="msg-time">{fmtTime(msg.t)}</span>
           {msg.queryMs && <>
@@ -214,6 +269,9 @@ function Message({ msg, selected, onSelect, onOpenBook }) {
               </div>
             )}
           </div>
+        )}
+        {!msg.streaming && msg.evalMetrics && (
+          <EvalBadge metrics={msg.evalMetrics} />
         )}
       </div>
     </div>
@@ -259,6 +317,8 @@ function ChatView({ messages, setMessages, onOpenBook, selectedTurnIdx, setSelec
       queryMs: null,
       turnIdx,
       streaming: true,
+      detectedLanguage: null,
+      evalMetrics: null,
     };
 
     setMessages((m) => [...m, userMsg, streamingMsg]);
@@ -269,12 +329,15 @@ function ChatView({ messages, setMessages, onOpenBook, selectedTurnIdx, setSelec
     // Use plain objects (not refs) — closure is created once per submit call
     let accumulatedText = '';
     let sources = [];
+    let detectedLang = 'en';
+    let evalData = null;
     let firstToken = true;
 
     window.apiChatStream(
       text,
       (metadata) => {
         sources = metadata.sources || [];
+        detectedLang = metadata.detected_language || 'en';
       },
       (token) => {
         if (firstToken) {
@@ -295,7 +358,15 @@ function ChatView({ messages, setMessages, onOpenBook, selectedTurnIdx, setSelec
         const finalSources = sources;
         setMessages((prev) => prev.map((msg) =>
           (msg.streaming && msg.turnIdx === turnIdx)
-            ? { ...msg, text: finalText, sources: finalSources, queryMs, streaming: false }
+            ? {
+                ...msg,
+                text: finalText,
+                sources: finalSources,
+                queryMs,
+                streaming: false,
+                detectedLanguage: detectedLang,
+                evalMetrics: evalData,
+              }
             : msg
         ));
         setSelectedTurnIdx(turnIdx);
@@ -308,6 +379,9 @@ function ChatView({ messages, setMessages, onOpenBook, selectedTurnIdx, setSelec
             : msg
         ));
         setThinking(false);
+      },
+      (evalResult) => {
+        evalData = evalResult;
       }
     );
   }

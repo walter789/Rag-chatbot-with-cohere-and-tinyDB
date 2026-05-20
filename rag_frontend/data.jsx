@@ -37,8 +37,8 @@ async function apiGetStatus() {
 }
 
 // Streams a chat response via SSE (POST fetch + ReadableStream).
-// Calls onMetadata({sources}), onToken(str), onComplete(), onError(str).
-async function apiChatStream(question, onMetadata, onToken, onComplete, onError) {
+// Calls onMetadata({sources, detected_language}), onToken(str), onComplete(), onError(str), onEval({...}).
+async function apiChatStream(question, onMetadata, onToken, onComplete, onError, onEval) {
   try {
     const res = await fetch(`${API_BASE}/api/chat/stream`, {
       method: 'POST',
@@ -65,6 +65,7 @@ async function apiChatStream(question, onMetadata, onToken, onComplete, onError)
           const msg = JSON.parse(line.slice(6));
           if (msg.type === 'metadata') onMetadata(msg.data);
           else if (msg.type === 'token') onToken(msg.data);
+          else if (msg.type === 'eval') { if (onEval) onEval(msg.data); }
           else if (msg.type === 'complete') onComplete();
           else if (msg.error) onError(msg.error);
         } catch (_) {
@@ -77,6 +78,29 @@ async function apiChatStream(question, onMetadata, onToken, onComplete, onError)
   }
 }
 
+async function apiGetEvalHistory(limit = 20) {
+  const res = await fetch(`${API_BASE}/api/eval/history?limit=${limit}`);
+  if (!res.ok) throw new Error(`Eval history fetch failed: ${res.status}`);
+  return res.json();
+}
+
+async function apiStartRagasEval(limit = 10) {
+  const res = await fetch(`${API_BASE}/api/eval/batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limit }),
+  });
+  if (res.status === 409) throw new Error('Evaluation already running');
+  if (!res.ok) throw new Error(`Start eval failed: ${res.status}`);
+  return res.json();
+}
+
+async function apiGetRagasStatus() {
+  const res = await fetch(`${API_BASE}/api/eval/status`);
+  if (!res.ok) throw new Error(`Eval status fetch failed: ${res.status}`);
+  return res.json();
+}
+
 Object.assign(window, {
   API_BASE,
   apiGetBooks,
@@ -85,4 +109,7 @@ Object.assign(window, {
   apiClearHistory,
   apiGetStatus,
   apiChatStream,
+  apiGetEvalHistory,
+  apiStartRagasEval,
+  apiGetRagasStatus,
 });

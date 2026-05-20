@@ -9,7 +9,7 @@ It handles both document embeddings and query embeddings with appropriate contex
 import logging
 from typing import List
 
-from src.config import get_cohere_client, EMBEDDING_MODEL
+from src.config import get_cohere_client, EMBEDDING_MODEL, EMBEDDING_BATCH_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -44,18 +44,24 @@ def get_cohere_embeddings(
             raise ValueError(f"input_type must be 'search_document' or 'search_query', got {input_type}")
         
         logger.info(f"Generating embeddings for {len(texts)} texts (type: {input_type})")
-        
+
         co = get_cohere_client()
-        response = co.embed(
-            texts=texts,
-            model=EMBEDDING_MODEL,
-            input_type=input_type
-        )
-        
-        embeddings = response.embeddings.float_
-        logger.info(f"✓ Generated {len(embeddings)} embeddings")
-        
-        return embeddings
+        # Cohere trial key: max 96 texts per call — batch and concatenate
+        batch_size = min(EMBEDDING_BATCH_SIZE, 96)
+        all_embeddings: List[List[float]] = []
+
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+            logger.info(f"  Embedding batch {i // batch_size + 1}/{-(-len(texts) // batch_size)} ({len(batch)} texts)")
+            response = co.embed(
+                texts=batch,
+                model=EMBEDDING_MODEL,
+                input_type=input_type,
+            )
+            all_embeddings.extend(response.embeddings.float_)
+
+        logger.info(f"✓ Generated {len(all_embeddings)} embeddings")
+        return all_embeddings
         
     except ValueError as e:
         logger.error(f"Validation error in embedding: {str(e)}")

@@ -1,6 +1,8 @@
-# Athenaeum — RAG Chatbot with Cohere and TinyDB
+# Athenaeum — RAG Chatbot with Evaluation and Multilingual Support
 
-A production-grade **Retrieval-Augmented Generation (RAG)** chatbot that answers questions grounded strictly in an indexed book corpus. Built with Cohere embeddings, Qdrant vector search, Groq LLM, TinyDB conversation memory, a FastAPI backend, and a React frontend — no build step required.
+A production-style **Retrieval-Augmented Generation (RAG)** chatbot that answers questions grounded strictly in an indexed book corpus. Features real-time response streaming, persistent conversation memory, multilingual query support, and a two-layer evaluation system using custom metrics and RAGAS.
+
+Built with Cohere multilingual embeddings, Qdrant vector search, Groq LLaMA 3.3 70B, TinyDB conversation memory, a FastAPI backend, and a React frontend — no build step required.
 
 ---
 
@@ -11,9 +13,11 @@ A production-grade **Retrieval-Augmented Generation (RAG)** chatbot that answers
 - [Technology Stack](#technology-stack)
 - [Project Structure](#project-structure)
 - [How RAG Works Here](#how-rag-works-here)
-- [CORS Configuration](#cors-configuration)
+- [Multilingual Support](#multilingual-support)
+- [Evaluation System](#evaluation-system)
 - [Setup and Installation](#setup-and-installation)
 - [Running the Application](#running-the-application)
+- [Docker](#docker)
 - [API Reference](#api-reference)
 - [Frontend Views](#frontend-views)
 - [Configuration Reference](#configuration-reference)
@@ -23,13 +27,15 @@ A production-grade **Retrieval-Augmented Generation (RAG)** chatbot that answers
 
 ## What It Does
 
-Athenaeum lets you ask natural language questions about a curated set of books. Instead of hallucinating answers, the system:
+Athenaeum lets you ask natural language questions — in any language — about a curated set of books. Instead of hallucinating answers, the system:
 
-1. Converts your question into a 1024-dimensional embedding using **Cohere**
-2. Searches a **Qdrant** vector database for the most semantically similar book passages
-3. Feeds the retrieved passages + your conversation history as context to **Groq's LLaMA 3.3 70B**
-4. Streams the generated answer back to the browser token-by-token via **Server-Sent Events**
-5. Saves every Q&A turn to **TinyDB** for persistent memory and future context
+1. Detects the query language with **langdetect**
+2. Converts your question into a 1024-dimensional embedding using **Cohere** `embed-multilingual-v3.0`
+3. Searches a **Qdrant** vector database for the most semantically similar book passages
+4. Feeds the retrieved passages and your conversation history as context to **Groq's LLaMA 3.3 70B**
+5. Instructs the model to respond in your detected language
+6. Streams the generated answer back to the browser token-by-token via **Server-Sent Events**
+7. Evaluates the response quality (context relevance, answer relevance, faithfulness) and saves it alongside the conversation turn in **TinyDB**
 
 Every answer is grounded in the indexed books. The system prompt explicitly instructs the model not to answer beyond the provided source material.
 
@@ -44,18 +50,28 @@ Browser (React + Babel CDN)
         ▼
 FastAPI Server — api.py  (port 8000)
         │
-        ├── POST /api/chat/stream ──► RAGPipeline.process()
+        ├── POST /api/chat/stream ──► detect_language()
         │                                  │
-        │                           ┌──────┴──────┐
-        │                           │             │
-        │                    [Retrieval]    [Generation]
-        │                     Qdrant DB      Groq LLM
-        │                    (vectors)    (llama-3.3-70b)
-        │                           │             │
-        │                    Cohere Embed   Conversation
-        │                    (1024-dim)     Context
+        │                            RAGPipeline.process()
+        │                                  │
+        │                      ┌───────────┴───────────┐
+        │                      │                       │
+        │               [Retrieval]             [Generation]
+        │               Qdrant DB               Groq LLM
+        │              (vectors)           (llama-3.3-70b)
+        │                      │                       │
+        │               Cohere Embed          Language-aware
+        │           (multilingual, 1024-dim)   system prompt
+        │                      │
+        │               evaluate_response()
+        │              (context_relevance,
+        │               answer_relevance,
+        │               faithfulness)
         │
         ├── GET  /api/conversations ──► TinyDB (conversations.json)
+        ├── GET  /api/eval/history  ──► Aggregate eval stats from memory
+        ├── POST /api/eval/batch    ──► RAGAS batch evaluation (background)
+        ├── GET  /api/eval/status   ──► RAGAS batch result polling
         ├── GET  /api/books         ──► In-memory documents list
         └── GET  /api/system/status ──► Health metrics
 ```
@@ -66,13 +82,17 @@ FastAPI Server — api.py  (port 8000)
 
 | Layer | Technology | Purpose |
 |---|---|---|
-| **Embeddings** | Cohere `embed-english-v3.0` | Convert text → 1024-dim vectors |
+| **Embeddings** | Cohere `embed-multilingual-v3.0` | Convert text → 1024-dim vectors (22 languages) |
 | **Vector DB** | Qdrant Cloud | Cosine similarity search over embeddings |
 | **LLM** | Groq `llama-3.3-70b-versatile` | Generate answers from retrieved context |
-| **Memory** | TinyDB (`conversations.json`) | Persist Q&A history locally |
+| **Language detection** | `langdetect` | Detect ISO 639-1 language code from query |
+| **Memory** | TinyDB (`conversations.json`) | Persist Q&A history and eval metrics locally |
+| **Evaluation (per-turn)** | Custom (`src/evaluation.py`) | Context relevance, answer relevance, faithfulness |
+| **Evaluation (batch)** | RAGAS + LangChain wrappers | Industry-standard faithfulness + answer relevancy |
 | **Backend** | FastAPI + Uvicorn | REST API with SSE streaming |
 | **Frontend** | React 18 + Babel CDN | No-build browser UI |
 | **Data** | Kaggle BooksDataset.csv | Source corpus (90 books after filtering) |
+| **Extended data** | Open Library API (`scripts/fetch_books.py`) | Optional 400-600 book dataset across 12 subjects |
 
 ---
 
@@ -81,31 +101,39 @@ FastAPI Server — api.py  (port 8000)
 ```
 Rag chatbot with cohere and tinyDB/
 │
-├── api.py                  # FastAPI server — all HTTP endpoints, SSE streaming
+├── api.py                  # FastAPI server — all HTTP endpoints, SSE streaming, RAGAS batch eval
 ├── main.py                 # Interactive CLI chatbot (terminal mode)
-├── data.py                 # Loads BooksDataset.csv; falls back to sample books
+├── data.py                 # Loads BooksDataset.csv (or books_extended.csv); filtered in-memory list
 ├── data_loader.py          # CSV parser with strict null-field filtering
 ├── check_cols.py           # Utility: inspect CSV column names
 ├── requirements.txt        # Python dependencies
-├── conversations.json      # TinyDB persistent conversation store
+├── Dockerfile              # Production container (python:3.11-slim)
+├── docker-compose.yml      # Local Docker orchestration with .env injection
+├── conversations.json      # TinyDB persistent conversation + eval store
 ├── BooksDataset.csv        # Kaggle book dataset (90 usable entries)
 │
 ├── src/
 │   ├── config.py           # API clients, constants, system prompt, validation
-│   ├── embedding.py        # Cohere embedding generation (documents + queries)
-│   ├── generation.py       # Format context + call Groq LLM
+│   ├── embedding.py        # Cohere multilingual embedding (documents + queries, batched)
+│   ├── generation.py       # Format context + call Groq LLM (language-aware prompt)
 │   ├── memory.py           # TinyDB CRUD — save, search, clear, summarise turns
 │   ├── rag_pipeline.py     # Orchestrates retrieval → augmentation → generation → memory
-│   └── retrieval.py        # Qdrant setup, upsert, and cosine similarity search
+│   ├── retrieval.py        # Qdrant setup, upsert, and cosine similarity search
+│   ├── language.py         # detect_language() via langdetect; get_language_name()
+│   ├── evaluation.py       # Lightweight per-turn metrics: context_relevance, answer_relevance, faithfulness
+│   └── rag_evaluator.py    # RAGAS batch evaluation with Groq LLM + Cohere embeddings (LangChain wrappers)
+│
+├── scripts/
+│   └── fetch_books.py      # Fetch 400-600 books from Open Library API → books_extended.csv
 │
 └── rag_frontend/
     ├── Athenaeum RAG Console.html   # Entry point — open this or visit localhost:8000
     ├── app.jsx             # App shell, navigation, top-level state
-    ├── chat.jsx            # Chat interface with SSE streaming
-    ├── data.jsx            # API utility functions (no mock data)
+    ├── chat.jsx            # Chat interface with SSE streaming, LanguageBadge, EvalBadge
+    ├── data.jsx            # API utility functions
     ├── history.jsx         # Conversation history browser
     ├── library.jsx         # Book explorer (grid/list)
-    ├── status.jsx          # System health dashboard
+    ├── status.jsx          # System health dashboard with eval stats card
     ├── icons.jsx           # SVG icon library
     ├── tweaks-panel.jsx    # Draggable settings panel
     ├── styles-core.css     # Design system, typography, layout tokens
@@ -118,7 +146,7 @@ Rag chatbot with cohere and tinyDB/
 
 ### Step 1 — Indexing (on server startup)
 
-`data.py` loads `BooksDataset.csv` and filters out any row missing a title, author, description, or publish date. The resulting ~90 books are embedded in a single Cohere API call (batch size 100), and the vectors are upserted into a Qdrant collection named `my_books` with 1024-dimensional cosine-similarity vectors.
+`data.py` loads `BooksDataset.csv` (or `books_extended.csv` if present) and filters out any row missing a title, author, description, or publish date. The resulting books are embedded using Cohere `embed-multilingual-v3.0` in batches of 96 (trial key limit), and the vectors are upserted into a Qdrant collection named `my_books` with 1024-dimensional cosine-similarity vectors.
 
 ### Step 2 — Query (on each user message)
 
@@ -126,66 +154,107 @@ Rag chatbot with cohere and tinyDB/
 User question
     │
     ▼
-embed_query(question)           # Cohere search_query embedding
+detect_language(question)           # langdetect → ISO 639-1 code (e.g. "fr", "de")
     │
     ▼
-search_documents(query, k=3)    # Qdrant cosine search, filters score < 0.1
+embed_query(question)               # Cohere search_query embedding (multilingual)
     │
     ▼
-format_documents(hits)          # "- Title (Year): Description\n..."
+search_documents(query, k=3)        # Qdrant cosine search, filters score < 0.1
     │
     ▼
-get_recent_turns(limit=5)       # Last 5 Q&A pairs from TinyDB
+format_documents(hits)              # "- Title (Year): Description\n..."
     │
     ▼
-generate_answer(question,       # Groq LLaMA 3.3 70B, temp=0.7, max=500 tokens
-    retrieved_docs,
-    conversation_context)
+get_recent_turns(limit=5)           # Last 5 Q&A pairs from TinyDB
     │
     ▼
-memory.save_turn(q, answer)     # Persist to TinyDB
+generate_answer(question,           # Groq LLaMA 3.3 70B, temp=0.7, max=500 tokens
+    retrieved_docs,                 # + language instruction if not English
+    conversation_context,
+    language)
     │
     ▼
-Stream tokens to browser        # SSE: metadata → tokens → complete
+evaluate_response(...)              # context_relevance + answer_relevance + faithfulness
+    │
+    ▼
+memory.save_turn(q, answer,         # Persist Q&A + eval metrics to TinyDB
+    eval_metrics)
+    │
+    ▼
+Stream tokens to browser            # SSE: metadata → tokens → eval → complete
 ```
 
 ### Step 3 — Streaming response format (SSE)
 
-The `/api/chat/stream` endpoint sends three event types:
+The `/api/chat/stream` endpoint sends four event types in order:
 
 ```
-data: {"type": "metadata", "data": {"question": "...", "sources": [...]}}
+data: {"type": "metadata", "data": {"question": "...", "sources": [...], "detected_language": "fr"}}
 
 data: {"type": "token", "data": "chunk of answer text"}
 data: {"type": "token", "data": "next chunk..."}
 ...
 
+data: {"type": "eval", "data": {"context_relevance": 0.72, "answer_relevance": 0.85, "faithfulness": "faithful"}}
+
 data: {"type": "complete"}
 ```
 
-The frontend accumulates tokens in a closure variable and calls `setMessages` on every chunk so the answer appears word-by-word in the UI.
+---
+
+## Multilingual Support
+
+Athenaeum accepts queries in any language supported by Cohere's multilingual embedding model. No translation layer is used anywhere in the pipeline.
+
+**How it works:**
+
+1. **Detection** — `src/language.py` uses `langdetect` to identify the ISO 639-1 language code. Defaults to `"en"` for queries under 10 characters or on detection failure.
+
+2. **Retrieval** — `embed-multilingual-v3.0` encodes queries and documents in a shared semantic space, so French queries correctly match English book descriptions by meaning.
+
+3. **Generation** — if the detected language is not English, the system prompt receives an additional instruction:
+   ```
+   IMPORTANT: The user asked in French. Respond in French. Do NOT respond in English.
+   ```
+
+4. **Frontend** — a `LanguageBadge` component in `chat.jsx` displays the detected language code next to each response.
+
+**Supported languages include:** English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Russian, Chinese, Japanese, Korean, Arabic, Turkish, Swedish, and more.
 
 ---
 
-## CORS Configuration
+## Evaluation System
 
-**Yes — CORS is fully enabled.** It is configured in `api.py` using FastAPI's `CORSMiddleware`:
+Athenaeum has two independent evaluation layers.
 
-```python
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],       # Any origin can call the API
-    allow_credentials=True,
-    allow_methods=["*"],       # GET, POST, DELETE, OPTIONS, etc.
-    allow_headers=["*"],       # Any request header allowed
-)
-```
+### Layer 1 — Lightweight per-turn evaluation (`src/evaluation.py`)
 
-This means the API accepts requests from any domain. This is intentional for local development. **Before deploying to production, restrict `allow_origins` to your actual frontend domain**, for example:
+Runs automatically on every streaming response. Three metrics:
 
-```python
-allow_origins=["https://yourdomain.com"]
-```
+| Metric | Method | Returns |
+|---|---|---|
+| `context_relevance` | Average Qdrant cosine similarity score of retrieved docs | float (0–1) |
+| `answer_relevance` | Cosine similarity between question and answer embeddings (Cohere) | float (0–1) |
+| `faithfulness` | Groq LLM-as-judge — is the answer grounded in the context? | `"faithful"` / `"partial"` / `"unfaithful"` |
+
+Results are:
+- Streamed to the browser as an `eval` SSE event
+- Saved alongside the conversation turn in TinyDB
+- Aggregated at `GET /api/eval/history`
+
+### Layer 2 — RAGAS batch evaluation (`src/rag_evaluator.py`)
+
+Industry-standard evaluation using the [RAGAS](https://docs.ragas.io) framework. Triggered on demand.
+
+- **Start:** `POST /api/eval/batch` with `{"limit": 10}` — evaluates the last N conversation turns
+- **Poll:** `GET /api/eval/status` — returns `"idle"` / `"running"` / `"done"` / `"error"` plus results
+- **LLM judge:** Groq `llama-3.3-70b-versatile` via `LangchainLLMWrapper`
+- **Embeddings:** Cohere `embed-multilingual-v3.0` via `LangchainEmbeddingsWrapper`
+- **Metrics:** RAGAS `faithfulness` + `answer_relevancy`
+- **Output:** `avg_faithfulness`, `avg_answer_relevancy`, per-sample scores
+
+Runs in a FastAPI background task (`asyncio.to_thread`) so it does not block the API. Expect 30–120 seconds for 10 turns depending on Groq API latency.
 
 ---
 
@@ -217,8 +286,6 @@ pip install fastapi uvicorn python-multipart
 
 ### 3. Create a `.env` file
 
-Create a `.env` file in the project root:
-
 ```env
 COHERE_API_KEY=your_cohere_key_here
 GROQ_API_KEY=your_groq_key_here
@@ -226,13 +293,13 @@ QDRANT_URL=https://your-cluster.qdrant.io
 QDRANT_API_KEY=your_qdrant_key_here
 ```
 
-### 4. Verify your dataset
+### 4. (Optional) Fetch extended book dataset
 
-Ensure `BooksDataset.csv` is in the project root. It should have these columns:
+```bash
+python scripts/fetch_books.py
+```
 
-```
-Title | Authors | Description | Publish Date (Year)
-```
+This fetches 400–600 books from the Open Library API (no API key required) and saves them to `books_extended.csv`. The server prefers this file over `BooksDataset.csv` automatically on next startup.
 
 ---
 
@@ -244,9 +311,9 @@ Title | Authors | Description | Publish Date (Year)
 uvicorn api:app --reload
 ```
 
-Then open **`http://localhost:8000`** in your browser. The server serves the React frontend and all static assets automatically. No npm, no build step.
+Open **`http://localhost:8000`** in your browser. The server serves the React frontend and all static assets automatically.
 
-On first startup, the server will:
+On first startup the server will:
 - Validate all API keys
 - Load and filter books from CSV
 - Generate Cohere embeddings for all books
@@ -265,17 +332,42 @@ Supports commands: `help`, `memory stats`, `clear memory`, `search <keyword>`, `
 
 ---
 
+## Docker
+
+### Build and run with Docker Compose
+
+```bash
+docker compose up --build
+```
+
+API keys are read from your local `.env` file. Conversation history is persisted via a volume mount so it survives container restarts.
+
+### Build and run manually
+
+```bash
+docker build -t athenaeum .
+docker run -p 8000:8000 \
+  -e COHERE_API_KEY=... \
+  -e GROQ_API_KEY=... \
+  -e QDRANT_URL=... \
+  -e QDRANT_API_KEY=... \
+  athenaeum
+```
+
+**Never bake API keys into the image.** Inject them at runtime via environment variables or your cloud provider's secret manager.
+
+---
+
 ## API Reference
 
 All endpoints are documented interactively at **`http://localhost:8000/docs`**.
 
-### `POST /api/chat`
+### Chat
+
+#### `POST /api/chat`
 Full response (non-streaming).
 
-**Request:**
-```json
-{ "question": "What books discuss leadership?", "search_limit": 3 }
-```
+**Request:** `{"question": "What books discuss leadership?", "search_limit": 3}`
 
 **Response:**
 ```json
@@ -283,46 +375,66 @@ Full response (non-streaming).
   "question": "What books discuss leadership?",
   "answer": "Based on your corpus...",
   "sources": [
-    {
-      "title": "High Output Management",
-      "author": "Andrew S. Grove",
-      "year": 1983,
-      "similarity_score": 0.89,
-      "description": "..."
-    }
+    {"title": "High Output Management", "author": "Andrew S. Grove", "year": 1983, "similarity_score": 0.89}
   ]
 }
 ```
 
-### `POST /api/chat/stream`
-Server-Sent Events streaming. Same request body as `/api/chat`. Returns SSE stream (see [streaming format](#step-3--streaming-response-format-sse) above).
+#### `POST /api/chat/stream`
+SSE streaming. Same request body. Returns the four-event stream described above.
 
-### `GET /api/conversations`
-Returns all saved conversation turns.
+### Memory
 
-Optional query param: `?limit=10` for most recent N turns.
+#### `GET /api/conversations`
+Returns all saved conversation turns. Optional: `?limit=10`.
 
-### `POST /api/conversations/search`
-Search conversation history by keyword (case-insensitive, searches questions and answers).
+#### `POST /api/conversations/search`
+Search conversation history. `{"keyword": "leadership"}`
+
+#### `DELETE /api/conversations`
+Permanently clears all conversation history.
+
+### Evaluation
+
+#### `GET /api/eval/history`
+Aggregate per-turn eval stats from recent conversations.
 
 ```json
-{ "keyword": "leadership" }
+{
+  "total_evaluated": 15,
+  "avg_context_relevance": 0.72,
+  "avg_answer_relevance": 0.84,
+  "faithfulness_breakdown": {"faithful": 12, "partial": 2, "unfaithful": 1, "unknown": 0}
+}
 ```
 
-### `DELETE /api/conversations`
-Permanently clears all conversation history from TinyDB.
+#### `POST /api/eval/batch`
+Start RAGAS batch evaluation. `{"limit": 10}` — evaluates last N turns in background.
 
-### `GET /api/books`
-Returns all indexed books.
+#### `GET /api/eval/status`
+Poll RAGAS evaluation progress and results.
 
-Optional: `?limit=20&offset=0` for pagination.
-
-### `GET /api/books/count`
 ```json
-{ "total": 90, "message": "90 books indexed" }
+{
+  "status": "done",
+  "result": {
+    "avg_faithfulness": 0.91,
+    "avg_answer_relevancy": 0.87,
+    "num_samples": 10,
+    "scores": [...]
+  }
+}
 ```
 
-### `GET /api/system/status`
+### Data & System
+
+#### `GET /api/books`
+Browse indexed books. Optional: `?limit=20&offset=0`.
+
+#### `GET /api/books/count`
+`{"total": 90, "message": "90 books indexed"}`
+
+#### `GET /api/system/status`
 ```json
 {
   "status": "healthy",
@@ -330,7 +442,6 @@ Optional: `?limit=20&offset=0` for pagination.
   "books_indexed": 90,
   "vector_db_ready": true,
   "conversations_count": 12,
-  "uptime_seconds": 3600.5,
   "api_version": "1.0.0"
 }
 ```
@@ -341,12 +452,12 @@ Optional: `?limit=20&offset=0` for pagination.
 
 The frontend is a single-page React app (Babel transpiled, no bundler) with four views:
 
-| View | Route | Description |
-|---|---|---|
-| **Conversation** | default | Chat interface with SSE streaming, source cards, turn history |
-| **Library** | sidebar → Library | Browse all 90 indexed books, search, sort, detail drawer |
-| **History** | sidebar → History | Browse and search persistent Q&A turns, resume any thread |
-| **System** | sidebar → System | Live health dashboard (Qdrant, pipeline, uptime) |
+| View | Description |
+|---|---|
+| **Conversation** | Chat with SSE streaming, source cards, `LanguageBadge` (detected language), `EvalBadge` (per-turn metrics) |
+| **Library** | Browse all indexed books, search, sort, detail drawer |
+| **History** | Browse and search persistent Q&A turns, resume any thread |
+| **System** | Live health dashboard (Qdrant, pipeline, uptime) + eval stats card |
 
 **Tweaks panel** (bottom-right corner): accent color (Amber / Emerald / Ink), layout density, status bar toggle.
 
@@ -356,13 +467,13 @@ The frontend is a single-page React app (Babel transpiled, no bundler) with four
 
 All constants live in `src/config.py`:
 
-| Constant | Default | Description |
+| Constant | Value | Description |
 |---|---|---|
 | `COLLECTION_NAME` | `my_books` | Qdrant collection name |
-| `VECTOR_DIMENSION` | `1024` | Cohere embed-english-v3.0 output size |
+| `VECTOR_DIMENSION` | `1024` | Embedding output size |
 | `SIMILARITY_METRIC` | `cosine` | Vector distance metric |
-| `EMBEDDING_MODEL` | `embed-english-v3.0` | Cohere model |
-| `EMBEDDING_BATCH_SIZE` | `100` | Documents per Cohere API call |
+| `EMBEDDING_MODEL` | `embed-multilingual-v3.0` | Cohere multilingual model |
+| `EMBEDDING_BATCH_SIZE` | `96` | Max texts per Cohere API call (trial key limit) |
 | `LLM_MODEL` | `llama-3.3-70b-versatile` | Groq model |
 | `LLM_TEMPERATURE` | `0.7` | Generation temperature |
 | `LLM_MAX_TOKENS` | `500` | Max tokens per response |
@@ -370,14 +481,17 @@ All constants live in `src/config.py`:
 | `MIN_SIMILARITY_SCORE` | `0.1` | Minimum cosine score to include a result |
 | `MEMORY_DB_PATH` | `conversations.json` | TinyDB file path |
 | `MEMORY_RECENT_LIMIT` | `5` | Conversation turns fed as context to LLM |
+| `MEMORY_MAX_TURNS` | `1000` | Max turns before archiving |
 
 ---
 
 ## Data Pipeline
 
-`data_loader.py` applies strict filtering — any book missing **Title**, **Authors**, **Description**, or **Publish Date** is skipped entirely. This ensures only high-quality, fully-described books are embedded.
+`data_loader.py` applies strict filtering — any book missing **Title**, **Authors**, **Description**, or **Publish Date** is skipped entirely. This ensures only fully-described books are embedded.
 
 From the original Kaggle dataset of 204 entries, **90 books pass the filter** (114 skipped due to null fields).
+
+For a larger corpus, run `scripts/fetch_books.py` to fetch 400–600 books from Open Library across 12 subjects (science fiction, biography, history, technology, philosophy, psychology, economics, science, mystery, thriller, fantasy, historical fiction). No API key required.
 
 Each book is stored in Qdrant with this payload:
 
@@ -390,4 +504,4 @@ Each book is stored in Qdrant with this payload:
 }
 ```
 
-The description field is what gets embedded and searched — Cohere encodes its semantic meaning into a 1024-dimensional vector, and Qdrant finds the nearest vectors to any query.
+The description field is what gets embedded and searched — Cohere encodes its semantic meaning into a 1024-dimensional multilingual vector, and Qdrant finds the nearest vectors to any query in any supported language.

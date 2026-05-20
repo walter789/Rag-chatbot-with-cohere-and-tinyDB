@@ -96,10 +96,18 @@ VECTOR_DIMENSION = 1024
 SIMILARITY_METRIC = "cosine"
 
 # Embedding Model Configuration
-EMBEDDING_MODEL = "embed-english-v3.0"
+EMBEDDING_MODEL = "embed-multilingual-v3.0"
+
+# ISO 639-1 display names surfaced in the frontend language badge
+SUPPORTED_LANGUAGES = {
+    "en": "English", "fr": "French", "de": "German", "es": "Spanish",
+    "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "pl": "Polish",
+    "ru": "Russian", "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+    "ar": "Arabic", "tr": "Turkish", "sv": "Swedish",
+}
 
 # Process embeddings in batches for efficiency
-EMBEDDING_BATCH_SIZE = 100
+EMBEDDING_BATCH_SIZE = 96  # Cohere trial key hard limit is 96 texts per call
 
 # LLM Configuration
 LLM_MODEL = "llama-3.3-70b-versatile"

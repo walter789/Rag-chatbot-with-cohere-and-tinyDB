@@ -50,7 +50,7 @@ class ConversationMemory:
             logger.error(f"Failed to initialize ConversationMemory: {str(e)}")
             raise Exception(f"Could not initialize memory database: {str(e)}")
     
-    def save_turn(self, question: str, answer: str) -> Dict:
+    def save_turn(self, question: str, answer: str, eval_metrics: dict = None) -> Dict:
         """
         Save a conversation turn (question-answer pair).
         
@@ -81,9 +81,11 @@ class ConversationMemory:
                 'id': str(uuid.uuid4()),
                 'question': question.strip(),
                 'answer': answer.strip(),
-                'timestamp': datetime.now().isoformat()
+                'timestamp': datetime.now().isoformat(),
             }
-            
+            if eval_metrics:
+                turn['eval'] = eval_metrics
+
             self.db.insert(turn)
             logger.info(f"✓ Saved conversation turn {turn['id']}")
             

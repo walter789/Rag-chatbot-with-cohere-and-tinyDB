@@ -1,0 +1,21 @@
+version: "3.11"
+
+services:
+  athenaeum:
+    build: .
+    ports:
+      - "8000:8000"
+    # Reads API keys from your local .env file — never committed to git
+    env_file:
+      - .env
+    volumes:
+      # Persist conversation history and optional extended dataset across restarts
+      - ./conversations.json:/app/conversations.json
+      - ./books_extended.csv:/app/books_extended.csv
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/system/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

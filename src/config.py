@@ -119,11 +119,17 @@ LLM_TEMPERATURE = 0.7
 LLM_MAX_TOKENS = 500
 
 # Search Configuration
-# Number of documents to retrieve by default
-SEARCH_LIMIT = 3  
+# Number of candidate documents fetched from Qdrant before reranking
+RETRIEVAL_LIMIT = 10
+
+# Final number of documents passed to the LLM after reranking
+SEARCH_LIMIT = 3
 
 # Minimum score to consider a result relevant
-MIN_SIMILARITY_SCORE = 0.1 # 0.3
+MIN_SIMILARITY_SCORE = 0.1
+
+# Cohere cross-encoder reranker model (multilingual, same key as embeddings)
+RERANK_MODEL = "rerank-multilingual-v3.0"
 
 # Memory Configuration
 MEMORY_DB_PATH = "conversations.json"

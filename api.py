@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from data import documents
 from src.config import validate_config
-from src.retrieval import setup_vector_database
+from src.retrieval import setup_vector_database, search_and_rerank, ingest_book
 from src.rag_pipeline import RAGPipeline
 from src.language import detect_language
 from src.evaluation import evaluate_response
@@ -298,12 +298,11 @@ async def _stream_groq_response(question: str, search_limit: int = 3):
     try:
         pipeline = _ensure_pipeline()
         
-        # Step 1: Retrieve documents
-        from src.retrieval import search_documents
+        # Step 1: Retrieve + rerank documents
         from src.generation import format_documents, generate_answer
-        
-        logger.info(f"Retrieving documents for: {question[:50]}...")
-        hits = search_documents(question, limit=search_limit)
+
+        logger.info(f"Retrieving and reranking documents for: {question[:50]}...")
+        hits = search_and_rerank(question, final_limit=search_limit)
 
         if not hits:
             yield '{"error": "No relevant books found"}'
@@ -659,6 +658,56 @@ async def get_books_count():
     }
 
 
+class BookIngestRequest(BaseModel):
+    """Request body for live book ingestion."""
+    name: str = Field(..., min_length=1, max_length=300)
+    author: str = Field(..., min_length=1, max_length=200)
+    year: int = Field(..., ge=1000, le=2030)
+    description: str = Field(..., min_length=20, max_length=2000)
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "name": "Thinking, Fast and Slow",
+                "author": "Daniel Kahneman",
+                "year": 2011,
+                "description": "A landmark book on the two systems that drive the way we think."
+            }
+        }
+    )
+
+
+@app.post("/api/books/ingest", tags=["Data"])
+async def ingest_book_endpoint(request: BookIngestRequest):
+    """
+    Embed and index a new book into Qdrant without restarting the server.
+
+    The book is immediately available for semantic search after this call returns.
+    It is also appended to the in-memory books list so GET /api/books reflects it.
+    """
+    if not vector_db_ready:
+        raise HTTPException(status_code=503, detail="Vector database not ready.")
+
+    try:
+        document = {
+            "name": request.name,
+            "author": request.author,
+            "year": request.year,
+            "description": request.description,
+        }
+        doc_id = ingest_book(document)
+        documents.append(document)
+        logger.info(f"Live-ingested book '{request.name}' (doc_id={doc_id})")
+        return {
+            "message": f"'{request.name}' indexed successfully.",
+            "doc_id": doc_id,
+            "books_indexed": len(documents),
+        }
+    except Exception as e:
+        logger.error(f"Ingestion error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 # ====================
 # ERROR HANDLERS
 # ====================
@@ -694,7 +743,6 @@ async def _run_ragas_background(limit: int) -> None:
     global ragas_eval_state
     try:
         pipeline = _ensure_pipeline()
-        from src.retrieval import search_documents
         from src.rag_evaluator import run_ragas_evaluation
 
         turns = pipeline.memory.get_recent_turns(limit=limit)
@@ -704,7 +752,7 @@ async def _run_ragas_background(limit: int) -> None:
 
         questions, answers, contexts_list = [], [], []
         for turn in turns:
-            hits = search_documents(turn["question"], limit=3)
+            hits = search_and_rerank(turn["question"], final_limit=3)
             contexts = [h.payload.get("description", "") for h in hits if h.payload.get("description")]
             if contexts:
                 questions.append(turn["question"])

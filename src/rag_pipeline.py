@@ -12,7 +12,7 @@ This module combines all components into a cohesive RAG system:
 import logging
 from typing import Dict, List, Optional
 
-from src.retrieval import search_documents
+from src.retrieval import search_and_rerank
 from src.generation import format_documents, generate_answer
 from src.memory import ConversationMemory
 
@@ -102,7 +102,7 @@ class RAGPipeline:
             print(f"\n🔍 Your question: '{user_question}'")
             print("⏳ Processing...\n   Searching for relevant books...")
             
-            hits = search_documents(user_question, limit=search_limit)
+            hits = search_and_rerank(user_question, final_limit=search_limit)
             
             if not hits:
                 logger.warning("No relevant documents found")

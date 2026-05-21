@@ -92,7 +92,9 @@ FastAPI Server — api.py  (port 8000)
 | **Backend** | FastAPI + Uvicorn | REST API with SSE streaming |
 | **Frontend** | React 18 + Babel CDN | No-build browser UI |
 | **Data** | [Kaggle BooksDataset](https://www.kaggle.com/datasets/elvinrustam/books-dataset?resource=download) | Source corpus (90 books after filtering) |
+| **Re-ranking** | Cohere `rerank-multilingual-v3.0` | Cross-encoder reranker — improves retrieval precision |
 | **Extended data** | Open Library API (`scripts/fetch_books.py`) | Optional 400-600 book dataset across 12 subjects |
+| **Testing** | pytest | Unit tests for evaluation, language, generation, and API |
 
 ---
 
@@ -117,11 +119,17 @@ Rag chatbot with cohere and tinyDB/
 │   ├── embedding.py        # Cohere multilingual embedding (documents + queries, batched)
 │   ├── generation.py       # Format context + call Groq LLM (language-aware prompt)
 │   ├── memory.py           # TinyDB CRUD — save, search, clear, summarise turns
-│   ├── rag_pipeline.py     # Orchestrates retrieval → augmentation → generation → memory
-│   ├── retrieval.py        # Qdrant setup, upsert, and cosine similarity search
+│   ├── rag_pipeline.py     # Orchestrates retrieval → rerank → generation → memory
+│   ├── retrieval.py        # Qdrant setup, search, reranking, and live book ingestion
 │   ├── language.py         # detect_language() via langdetect; get_language_name()
 │   ├── evaluation.py       # Lightweight per-turn metrics: context_relevance, answer_relevance, faithfulness
 │   └── rag_evaluator.py    # RAGAS batch evaluation with Groq LLM + Cohere embeddings (LangChain wrappers)
+│
+├── tests/
+│   ├── test_evaluation.py  # 14 tests: cosine math, context relevance, answer relevance, faithfulness
+│   ├── test_language.py    #  8 tests: language detection and name mapping
+│   ├── test_generation.py  #  9 tests: document formatting and LLM answer generation
+│   └── test_api.py         # 11 tests: FastAPI endpoints via TestClient (no real API calls)
 │
 ├── scripts/
 │   └── fetch_books.py      # Fetch 400-600 books from Open Library API → books_extended.csv
@@ -160,7 +168,10 @@ detect_language(question)           # langdetect → ISO 639-1 code (e.g. "fr", 
 embed_query(question)               # Cohere search_query embedding (multilingual)
     │
     ▼
-search_documents(query, k=3)        # Qdrant cosine search, filters score < 0.1
+search_documents(query, k=10)       # Qdrant cosine search — 10 candidates
+    │
+    ▼
+rerank_documents(query, hits, n=3)  # Cohere cross-encoder reranker → top 3
     │
     ▼
 format_documents(hits)              # "- Title (Year): Description\n..."
@@ -200,6 +211,41 @@ data: {"type": "eval", "data": {"context_relevance": 0.72, "answer_relevance": 0
 
 data: {"type": "complete"}
 ```
+
+---
+
+## Re-ranking
+
+After the initial Qdrant vector search, results are passed through Cohere's `rerank-multilingual-v3.0` cross-encoder before reaching the LLM.
+
+**Why this improves quality:**
+- Vector search (bi-encoder) embeds query and documents independently — it's fast but less precise
+- A cross-encoder reads the query and each document *together*, giving a much more accurate relevance score
+- Retrieving 10 candidates then reranking to 3 means the LLM always gets the 3 most relevant books, not just the 3 nearest vectors
+
+**Fallback:** if the Cohere Rerank API fails for any reason, the pipeline falls back to the original vector-ranked order (top-3) so the response always completes.
+
+The rerank step is in `src/retrieval.py:rerank_documents` and `search_and_rerank`.
+
+---
+
+## Live Book Ingestion
+
+Books can be added to the index without restarting the server via `POST /api/books/ingest`.
+
+```json
+POST /api/books/ingest
+{
+  "name": "Thinking, Fast and Slow",
+  "author": "Daniel Kahneman",
+  "year": 2011,
+  "description": "A landmark book on the two systems that drive the way we think..."
+}
+```
+
+The book is immediately embedded and upserted into Qdrant, and appended to the in-memory list so `GET /api/books` reflects it instantly. No server restart needed.
+
+For bulk ingestion of a larger dataset, use `scripts/fetch_books.py` (offline batch pipeline) and restart the server.
 
 ---
 
@@ -255,6 +301,23 @@ Industry-standard evaluation using the [RAGAS](https://docs.ragas.io) framework.
 - **Output:** `avg_faithfulness`, `avg_answer_relevancy`, per-sample scores
 
 Runs in a FastAPI background task (`asyncio.to_thread`) so it does not block the API. Expect 30–120 seconds for 10 turns depending on Groq API latency.
+
+---
+
+## Testing
+
+Run the test suite (no API keys or network access required — all external calls are mocked):
+
+```bash
+pytest tests/ -v
+```
+
+| File | Tests | What's covered |
+|---|---|---|
+| `test_evaluation.py` | 14 | Cosine math, context relevance, answer relevance (mock Cohere), faithfulness (mock Groq) |
+| `test_language.py` | 8 | Language detection (mock langdetect), name mapping, fallback behaviour |
+| `test_generation.py` | 9 | Document formatting edge cases, LLM answer generation (mock Groq), language prompt injection |
+| `test_api.py` | 11 | FastAPI endpoints via TestClient — status, books, conversations, ingestion, eval |
 
 ---
 
@@ -477,7 +540,9 @@ All constants live in `src/config.py`:
 | `LLM_MODEL` | `llama-3.3-70b-versatile` | Groq model |
 | `LLM_TEMPERATURE` | `0.7` | Generation temperature |
 | `LLM_MAX_TOKENS` | `500` | Max tokens per response |
-| `SEARCH_LIMIT` | `3` | Default books retrieved per query |
+| `RETRIEVAL_LIMIT` | `10` | Qdrant candidates fetched before reranking |
+| `SEARCH_LIMIT` | `3` | Final books passed to LLM after reranking |
+| `RERANK_MODEL` | `rerank-multilingual-v3.0` | Cohere cross-encoder reranker |
 | `MIN_SIMILARITY_SCORE` | `0.1` | Minimum cosine score to include a result |
 | `MEMORY_DB_PATH` | `conversations.json` | TinyDB file path |
 | `MEMORY_RECENT_LIMIT` | `5` | Conversation turns fed as context to LLM |

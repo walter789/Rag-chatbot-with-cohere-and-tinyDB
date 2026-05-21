@@ -15,11 +15,14 @@ from qdrant_client import models
 
 from src.config import (
     get_qdrant_client,
+    get_cohere_client,
     COLLECTION_NAME,
     VECTOR_DIMENSION,
     SIMILARITY_METRIC,
     SEARCH_LIMIT,
-    MIN_SIMILARITY_SCORE
+    RETRIEVAL_LIMIT,
+    MIN_SIMILARITY_SCORE,
+    RERANK_MODEL,
 )
 from src.embedding import embed_documents, embed_query
 
@@ -170,6 +173,73 @@ def search_documents(query: str, limit: int = SEARCH_LIMIT) -> List:
     except Exception as e:
         logger.error(f"Search error: {str(e)}")
         raise Exception(f"Search failed: {str(e)}")
+
+
+def rerank_documents(query: str, hits: List, top_n: int = SEARCH_LIMIT) -> List:
+    """
+    Rerank Qdrant hits using Cohere cross-encoder.
+
+    Fetches top_n best results from hits according to a dedicated reranker
+    model that scores each document against the query directly (cross-encoder),
+    rather than relying solely on vector cosine similarity.
+
+    Falls back to original order (truncated) on any error so the pipeline
+    never breaks due to a reranking failure.
+    """
+    if not hits or len(hits) <= top_n:
+        return hits
+
+    try:
+        co = get_cohere_client()
+        docs = [h.payload.get("description", "") for h in hits]
+        response = co.rerank(
+            model=RERANK_MODEL,
+            query=query,
+            documents=docs,
+            top_n=top_n,
+        )
+        reranked = [hits[r.index] for r in response.results]
+        logger.info(f"Reranked {len(hits)} → {len(reranked)} documents")
+        return reranked
+    except Exception as e:
+        logger.warning(f"Reranking failed, falling back to top-{top_n} by vector score: {e}")
+        return hits[:top_n]
+
+
+def search_and_rerank(query: str, final_limit: int = SEARCH_LIMIT) -> List:
+    """
+    Full retrieval pipeline: fetch RETRIEVAL_LIMIT candidates from Qdrant,
+    then rerank to final_limit using Cohere cross-encoder.
+    """
+    candidates = search_documents(query, limit=RETRIEVAL_LIMIT)
+    return rerank_documents(query, candidates, top_n=final_limit)
+
+
+def ingest_book(document: dict) -> int:
+    """
+    Embed and upsert a single book into Qdrant without a server restart.
+
+    Args:
+        document: Dict with keys name, author, year, description.
+
+    Returns:
+        Assigned Qdrant point ID.
+    """
+    from src.embedding import get_cohere_embeddings
+
+    client = get_qdrant_client()
+    doc_id = client.count(collection_name=COLLECTION_NAME).count
+
+    embedding = get_cohere_embeddings(
+        [document["description"]], input_type="search_document"
+    )[0]
+
+    client.upsert(
+        collection_name=COLLECTION_NAME,
+        points=[models.PointStruct(id=doc_id, vector=embedding, payload=document)],
+    )
+    logger.info(f"Ingested '{document.get('name')}' with ID {doc_id}")
+    return doc_id
 
 
 def get_document_by_id(doc_id: int) -> dict:

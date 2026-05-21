@@ -67,6 +67,44 @@ def format_documents(hits: List) -> str:
         raise Exception(f"Could not format documents: {str(e)}")
 
 
+def _build_messages(
+    user_question: str,
+    retrieved_docs: str,
+    conversation_context: Optional[str],
+    language: str
+) -> list:
+    """Build the messages list shared by both blocking and streaming generation."""
+    language_instruction = ""
+    if language and language != "en":
+        lang_name = get_language_name(language)
+        language_instruction = (
+            f"\n\nIMPORTANT: The user asked in {lang_name}. "
+            f"Respond in {lang_name}. Do NOT respond in English."
+        )
+
+    context_section = ""
+    if conversation_context and conversation_context.strip():
+        context_section = f"""
+Previous conversations for reference:
+{conversation_context}
+
+"""
+
+    user_message = f"""Books in our database:
+{retrieved_docs}
+
+{context_section}User question: {user_question}
+
+Please answer based ONLY on the books provided.
+You can reference previous conversations if relevant, but always ground your answer in the provided books.
+If the books don't contain information to fully answer the question, be honest about that."""
+
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT + language_instruction},
+        {"role": "user", "content": user_message},
+    ]
+
+
 def generate_answer(
     user_question: str,
     retrieved_docs: str,
@@ -111,56 +149,14 @@ def generate_answer(
             raise ValueError("retrieved_docs cannot be empty")
         
         logger.info(f"Generating answer for: '{user_question[:50]}...' [lang={language}]")
-
-        # Build language instruction for non-English queries
-        language_instruction = ""
-        if language and language != "en":
-            lang_name = get_language_name(language)
-            language_instruction = (
-                f"\n\nIMPORTANT: The user asked in {lang_name}. "
-                f"Respond in {lang_name}. Do NOT respond in English."
-            )
-
-        # Get Groq client
         groq_client = get_groq_client()
-        
-        # Build conversation context section
-        context_section = ""
-        if conversation_context and conversation_context.strip():
-            context_section = f"""
-Previous conversations for reference:
-{conversation_context}
-
-"""
-            logger.debug("Including conversation history in context")
-        
-        # Build the user message
-        user_message = f"""Books in our database:
-{retrieved_docs}
-
-{context_section}User question: {user_question}
-
-Please answer based ONLY on the books provided. 
-You can reference previous conversations if relevant, but always ground your answer in the provided books.
-If the books don't contain information to fully answer the question, be honest about that."""
-        
+        messages = _build_messages(user_question, retrieved_docs, conversation_context, language)
         logger.debug(f"Calling Groq API with model {LLM_MODEL}")
-        
-        # Call Groq API
         response = groq_client.chat.completions.create(
             model=LLM_MODEL,
             temperature=LLM_TEMPERATURE,
             max_tokens=LLM_MAX_TOKENS,
-            messages=[
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT + language_instruction
-                },
-                {
-                    "role": "user",
-                    "content": user_message
-                }
-            ],
+            messages=messages,
         )
         
         answer = response.choices[0].message.content
@@ -174,3 +170,62 @@ If the books don't contain information to fully answer the question, be honest a
     except Exception as e:
         logger.error(f"Groq API error: {str(e)}")
         raise Exception(f"Answer generation failed: {str(e)}")
+
+
+def generate_answer_stream(
+    user_question: str,
+    retrieved_docs: str,
+    conversation_context: Optional[str] = None,
+    language: str = "en"
+):
+    """
+    Yield answer tokens from Groq using real server-sent streaming (stream=True).
+
+    Each yield is a single token string as it arrives from the API,
+    so the caller sees words appear progressively rather than waiting
+    for the full response.
+
+    Args:
+        user_question: The user's question.
+        retrieved_docs: Formatted retrieved documents from Qdrant.
+        conversation_context: Optional previous conversation history.
+        language: ISO 639-1 language code detected from the query.
+
+    Yields:
+        str: Individual token strings as they stream from Groq.
+
+    Raises:
+        ValueError: If question or documents are invalid.
+        Exception: If the Groq API call fails.
+    """
+    try:
+        if not user_question or not user_question.strip():
+            raise ValueError("user_question cannot be empty")
+        if not retrieved_docs or not retrieved_docs.strip():
+            raise ValueError("retrieved_docs cannot be empty")
+
+        logger.info(f"Streaming answer for: '{user_question[:50]}...' [lang={language}]")
+        groq_client = get_groq_client()
+        messages = _build_messages(user_question, retrieved_docs, conversation_context, language)
+
+        stream = groq_client.chat.completions.create(
+            model=LLM_MODEL,
+            temperature=LLM_TEMPERATURE,
+            max_tokens=LLM_MAX_TOKENS,
+            stream=True,
+            messages=messages,
+        )
+
+        for chunk in stream:
+            token = chunk.choices[0].delta.content
+            if token:
+                yield token
+
+        logger.info("Groq stream finished")
+
+    except ValueError as e:
+        logger.error(f"Validation error in stream generation: {str(e)}")
+        raise ValueError(f"Stream generation validation failed: {str(e)}")
+    except Exception as e:
+        logger.error(f"Groq streaming error: {str(e)}")
+        raise Exception(f"Stream generation failed: {str(e)}")

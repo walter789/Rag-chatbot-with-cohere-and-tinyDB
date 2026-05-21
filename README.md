@@ -251,20 +251,23 @@ For bulk ingestion of a larger dataset, use `scripts/fetch_books.py` (offline ba
 
 ## Multilingual Support
 
-Athenaeum accepts queries in any language supported by Cohere's multilingual embedding model. No translation layer is used anywhere in the pipeline.
+Athenaeum implements **cross-lingual retrieval with multilingual response generation** — two distinct capabilities that together make the system language-agnostic end to end.
 
-**How it works:**
+**Cross-lingual retrieval** means a query in French or Arabic correctly retrieves English book descriptions — no translation needed. `embed-multilingual-v3.0` and `rerank-multilingual-v3.0` encode queries and documents into a shared 1024-dimensional semantic space regardless of language, so meaning is preserved across language boundaries.
+
+**Multilingual response generation** means the answer is returned in the same language the user asked in. Without explicit enforcement, LLMs default to English even when the query is in another language. This project adds:
 
 1. **Detection** — `src/language.py` uses `langdetect` to identify the ISO 639-1 language code. Defaults to `"en"` for queries under 10 characters or on detection failure.
 
-2. **Retrieval** — `embed-multilingual-v3.0` encodes queries and documents in a shared semantic space, so French queries correctly match English book descriptions by meaning.
-
-3. **Generation** — if the detected language is not English, the system prompt receives an additional instruction:
+2. **Explicit language instruction** — if the detected language is not English, the system prompt receives:
    ```
    IMPORTANT: The user asked in French. Respond in French. Do NOT respond in English.
    ```
+   This makes the response language deterministic rather than relying on the LLM to guess.
 
-4. **Frontend** — a `LanguageBadge` component in `chat.jsx` displays the detected language code next to each response.
+3. **Frontend** — a `LanguageBadge` component in `chat.jsx` displays the detected language code next to each response.
+
+**Note on the corpus:** the indexed books are primarily English-language titles. The multilingual capability means users can query in their own language and receive answers in that language, with retrieval working correctly across the language boundary. A production system would pair this with a multilingual document corpus.
 
 **Supported languages include:** English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Russian, Chinese, Japanese, Korean, Arabic, Turkish, Swedish, and more.
 

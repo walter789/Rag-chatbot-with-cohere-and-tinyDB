@@ -6,6 +6,7 @@ It handles both document embeddings and query embeddings with appropriate contex
 """
 
 import logging
+import time
 from typing import List
 
 from src.config import get_cohere_client, EMBEDDING_MODEL, EMBEDDING_BATCH_SIZE
@@ -48,16 +49,34 @@ def get_cohere_embeddings(
         # Cohere trial key: max 96 texts per call — batch and concatenate
         batch_size = min(EMBEDDING_BATCH_SIZE, 96)
         all_embeddings: List[List[float]] = []
+        total_batches = -(-len(texts) // batch_size)
 
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
-            logger.info(f"  Embedding batch {i // batch_size + 1}/{-(-len(texts) // batch_size)} ({len(batch)} texts)")
-            response = co.embed(
-                texts=batch,
-                model=EMBEDDING_MODEL,
-                input_type=input_type,
-            )
-            all_embeddings.extend(response.embeddings.float_)
+            batch_num = i // batch_size + 1
+            logger.info(f"  Embedding batch {batch_num}/{total_batches} ({len(batch)} texts)")
+
+            # Retry up to 3 times on rate limit (429) with exponential back-off
+            for attempt in range(3):
+                try:
+                    response = co.embed(
+                        texts=batch,
+                        model=EMBEDDING_MODEL,
+                        input_type=input_type,
+                    )
+                    all_embeddings.extend(response.embeddings.float_)
+                    break
+                except Exception as e:
+                    if "429" in str(e) and attempt < 2:
+                        wait = 60 * (attempt + 1)  # 60s, then 120s
+                        logger.warning(f"Rate limited — waiting {wait}s before retry {attempt + 2}/3")
+                        time.sleep(wait)
+                    else:
+                        raise
+
+            # Small delay between batches to stay within token/minute budget
+            if batch_num < total_batches:
+                time.sleep(1)
 
         logger.info(f"✓ Generated {len(all_embeddings)} embeddings")
         return all_embeddings

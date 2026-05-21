@@ -126,7 +126,7 @@ RETRIEVAL_LIMIT = 10
 SEARCH_LIMIT = 3
 
 # Minimum score to consider a result relevant
-MIN_SIMILARITY_SCORE = 0.1
+MIN_SIMILARITY_SCORE = 0.45
 
 # Cohere cross-encoder reranker model (multilingual, same key as embeddings)
 RERANK_MODEL = "rerank-multilingual-v3.0"

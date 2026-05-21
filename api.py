@@ -20,9 +20,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.responses import StreamingResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 
 from data import documents
@@ -299,13 +299,17 @@ async def _stream_groq_response(question: str, search_limit: int = 3):
         pipeline = _ensure_pipeline()
         
         # Step 1: Retrieve + rerank documents
-        from src.generation import format_documents, generate_answer
+        from src.generation import format_documents
 
         logger.info(f"Retrieving and reranking documents for: {question[:50]}...")
         hits = search_and_rerank(question, final_limit=search_limit)
 
         if not hits:
-            yield '{"error": "No relevant books found"}'
+            msg = (
+                "No books in the corpus match your question closely enough. "
+                "Try rephrasing, or ask about a different topic."
+            )
+            yield f'data: {json.dumps({"error": msg})}\n\n'
             return
 
         # Step 2: Format documents
@@ -336,33 +340,35 @@ async def _stream_groq_response(question: str, search_limit: int = 3):
             recent_turns = pipeline.memory.get_recent_turns(limit=5)
             conversation_context = pipeline.memory.format_for_context(recent_turns)
 
-        # Step 4: Generate answer (with detected language for multilingual response)
-        logger.info("Generating answer with streaming...")
-        answer = generate_answer(question, retrieved_docs, conversation_context, language=detected_language)
+        # Step 4: Stream tokens in real-time from Groq, collect for eval/memory
+        from src.generation import generate_answer_stream
 
-        # Step 5: Evaluate response quality (non-fatal — errors won't break the stream)
+        logger.info("Streaming tokens from Groq...")
+        collected_tokens = []
+        for token in generate_answer_stream(
+            question, retrieved_docs, conversation_context, language=detected_language
+        ):
+            collected_tokens.append(token)
+            yield f'data: {json.dumps({"type": "token", "data": token})}\n\n'
+
+        full_answer = "".join(collected_tokens)
+        logger.info(f"Streaming complete ({len(full_answer)} chars)")
+
+        # Step 5: Evaluate response quality on the full collected answer (non-fatal)
         eval_metrics = None
         try:
-            eval_metrics = evaluate_response(question, answer, hits, retrieved_docs)
+            eval_metrics = evaluate_response(question, full_answer, hits, retrieved_docs)
         except Exception as eval_err:
             logger.warning(f"Evaluation failed (non-fatal): {eval_err}")
 
         # Save to memory with eval data
         if pipeline.memory:
-            pipeline.memory.save_turn(question, answer, eval_metrics=eval_metrics)
+            pipeline.memory.save_turn(question, full_answer, eval_metrics=eval_metrics)
 
-        # Stream answer in chunks
-        chunk_size = 50
-        for i in range(0, len(answer), chunk_size):
-            chunk = answer[i:i + chunk_size]
-            yield f'data: {json.dumps({"type": "token", "data": chunk})}\n\n'
-
-        # Send eval metrics before complete
         if eval_metrics:
             yield f'data: {json.dumps({"type": "eval", "data": eval_metrics})}\n\n'
 
         yield f'data: {json.dumps({"type": "complete"})}\n\n'
-        logger.info("Streaming complete")
         
     except Exception as e:
         logger.error(f"Streaming error: {str(e)}")
@@ -713,25 +719,21 @@ async def ingest_book_endpoint(request: BookIngestRequest):
 # ====================
 
 @app.exception_handler(HTTPException)
-async def http_exception_handler(request, exc):
-    """Handle HTTP exceptions."""
+async def http_exception_handler(request: Request, exc: HTTPException):
     logger.error(f"HTTP Exception: {exc.status_code} - {exc.detail}")
-    return {
-        "error": True,
-        "status_code": exc.status_code,
-        "detail": exc.detail
-    }
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": True, "status_code": exc.status_code, "detail": exc.detail},
+    )
 
 
 @app.exception_handler(Exception)
-async def general_exception_handler(request, exc):
-    """Handle unexpected exceptions."""
+async def general_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unexpected error: {str(exc)}")
-    return {
-        "error": True,
-        "status_code": 500,
-        "detail": "Internal server error"
-    }
+    return JSONResponse(
+        status_code=500,
+        content={"error": True, "status_code": 500, "detail": "Internal server error"},
+    )
 
 
 # ====================
@@ -764,6 +766,7 @@ async def _run_ragas_background(limit: int) -> None:
             return
 
         logger.info(f"Running RAGAS on {len(questions)} samples…")
+        # run_ragas_evaluation is sync+blocking — run in a thread to avoid blocking the event loop
         result = await asyncio.to_thread(run_ragas_evaluation, questions, answers, contexts_list)
         ragas_eval_state.update({"status": "done", "result": result, "error": None})
         logger.info("RAGAS evaluation complete")
@@ -876,7 +879,8 @@ async def get_eval_history(limit: Optional[int] = Query(default=20, ge=1, le=100
 
 # Serve CSS/JSX/static assets from rag_frontend/ — must be mounted AFTER all API routes
 from fastapi.staticfiles import StaticFiles
-app.mount("/", StaticFiles(directory="rag_frontend"), name="frontend")
+# Mount at /ui (not /) so FastAPI's /docs and /openapi.json routes are never shadowed
+app.mount("/ui", StaticFiles(directory="rag_frontend"), name="frontend")
 
 
 # ====================

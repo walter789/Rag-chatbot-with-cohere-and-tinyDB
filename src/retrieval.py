@@ -55,16 +55,32 @@ def setup_vector_database(documents: List[dict]) -> None:
     try:
         logger.info("Starting vector database setup")
         client = get_qdrant_client()
-        
-        # Delete existing collection if it exists
+
+        # Skip re-indexing if collection already has the correct number of points.
+        # This avoids redundant Cohere API calls (and rate-limit errors) on every restart.
+        try:
+            info = client.get_collection(collection_name=COLLECTION_NAME)
+            existing = info.points_count
+            if existing == len(documents):
+                logger.info(
+                    f"Collection '{COLLECTION_NAME}' already has {existing} points — skipping re-indexing"
+                )
+                print(f"✓ Collection up-to-date ({existing} books) — skipping re-indexing\n")
+                return
+            logger.info(
+                f"Collection has {existing} points but corpus has {len(documents)} — re-indexing"
+            )
+        except Exception:
+            logger.info(f"Collection '{COLLECTION_NAME}' not found — creating fresh")
+
+        # Delete stale collection if it exists
         try:
             client.delete_collection(collection_name=COLLECTION_NAME)
             logger.info(f"✓ Deleted existing collection '{COLLECTION_NAME}'")
             print(f"✓ Deleted existing collection '{COLLECTION_NAME}'")
         except Exception:
-            logger.debug(f"Collection '{COLLECTION_NAME}' does not exist (expected on first run)")
             pass
-        
+
         # Create new collection with Cohere's vector dimension
         logger.info(f"Creating collection '{COLLECTION_NAME}' with {VECTOR_DIMENSION}D vectors")
         client.create_collection(
@@ -76,12 +92,12 @@ def setup_vector_database(documents: List[dict]) -> None:
         )
         print(f"✓ Created collection with vector size {VECTOR_DIMENSION}")
         logger.info(f"✓ Created collection '{COLLECTION_NAME}'")
-        
+
         # Embed all documents
         print("📚 Embedding documents...")
         logger.info(f"Embedding {len(documents)} documents")
         embeddings = embed_documents(documents)
-        
+
         # Upload to Qdrant
         print("⬆️  Uploading to Qdrant...")
         logger.info(f"Uploading {len(documents)} documents to Qdrant")
@@ -96,7 +112,7 @@ def setup_vector_database(documents: List[dict]) -> None:
                 for idx, doc in enumerate(documents)
             ],
         )
-        
+
         print(f"✓ Uploaded {len(documents)} documents\n")
         logger.info(f"✓ Successfully uploaded {len(documents)} documents to Qdrant")
         

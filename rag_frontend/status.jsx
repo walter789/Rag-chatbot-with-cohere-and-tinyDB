@@ -62,12 +62,14 @@ function RagasPanel() {
 
   async function startEval() {
     setEvalError(null);
+    setEvalStatus({ status: 'running' });  // optimistic UI — clears previous error/result immediately
     try {
       await window.apiStartRagasEval(10);
       const s = await window.apiGetRagasStatus();
       setEvalStatus(s);
     } catch (e) {
       setEvalError(e.message);
+      setEvalStatus({ status: 'idle' });
     }
   }
 
@@ -150,6 +152,16 @@ function RagasPanel() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {evalStatus && evalStatus.status === 'error' && (
+        <div style={{ padding: '0 16px 16px', fontSize: '12px', color: 'oklch(0.45 0.14 25)' }}>
+          <strong>Evaluation failed:</strong> {evalStatus.error || 'Unknown error'}
+          <br />
+          <span style={{ color: 'oklch(0.60 0.04 70)' }}>
+            Make sure RAGAS dependencies are installed and you have at least one conversation saved.
+          </span>
         </div>
       )}
 
